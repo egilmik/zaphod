@@ -48,7 +48,7 @@ public:
                     for (int fromThreat = 0; fromThreat < 2; fromThreat++) {
                         for (int toThreat = 0; toThreat < 2; toThreat++) {
                             int value = butterfly[stm][from][to][fromThreat][toThreat];
-                            butterfly[stm][from][to][fromThreat][toThreat] = value * butterflyAging() / 1000;
+                            butterfly[stm][from][to][fromThreat][toThreat] = static_cast<int16_t>(value * butterflyAging() / 1000);
                         }
                     }
                 }
@@ -82,7 +82,7 @@ public:
     inline void updateCapturedPiece(BitBoardEnum piece, uint32_t to, BitBoardEnum capturedPiece, int32_t bonus) {
         int32_t value = capturedPieceHistory[piece][to][capturedPiece];
         value += bonus - value * std::abs(bonus) / maxCapturePieceHistoryBonus();
-        capturedPieceHistory[piece][to][capturedPiece] = value;
+        capturedPieceHistory[piece][to][capturedPiece] = static_cast<int16_t>(value);
     }
 
     inline int32_t capturedPieceScore(BitBoardEnum movedPiece, uint32_t to, BitBoardEnum capturedPiece) {
@@ -96,7 +96,7 @@ public:
         int fromAttacked = ((1ULL << move.from()) & threats) != 0;
         int32_t value = butterfly[stm][move.from()][move.to()][fromAttacked][toAttacked];
         value += bonus - value * std::abs(bonus) / maxButterflyHistory();
-        butterfly[stm][move.from()][move.to()][fromAttacked][toAttacked] = value;
+        butterfly[stm][move.from()][move.to()][fromAttacked][toAttacked] = static_cast<int16_t>(value);
     }
 
     [[nodiscard]] inline int32_t butterflyScore(BitBoardEnum color, Move move, BitBoard threats) {
@@ -120,13 +120,13 @@ public:
         int fromAttacked = ((1ULL << move.from()) & threats) != 0;
         int32_t value = pieceTo[piece][move.to()][fromAttacked][toAttacked];
         value += bonus - value * std::abs(bonus) / maxPieceToHistory();
-        pieceTo[piece][move.to()][fromAttacked][toAttacked] = value;
+        pieceTo[piece][move.to()][fromAttacked][toAttacked] = static_cast<int16_t>(value);
     }
 
     // Tables for scoring many quiet moves at once, see
     // MoveGenerator::scoreQuietMoves().
-    using ButterflySide = int32_t[64][64][2][2];
-    using PieceToTable = int32_t[14][64][2][2];
+    using ButterflySide = int16_t[64][64][2][2];
+    using PieceToTable = int16_t[14][64][2][2];
     [[nodiscard]] const ButterflySide& butterflyTable(int stm) const { return butterfly[stm]; }
     [[nodiscard]] const PieceToTable& pieceToTable() const { return pieceTo; }
 
@@ -203,13 +203,16 @@ private:
 
     
 
+    // The gravity updates keep every score within about the table's maximum
+    // (at most 32000), so 16 bits hold them exactly and the tables take half
+    // the cache.
     // [stm][from][to][from attacked][to attacked]
-    int32_t butterfly[2][64][64][2][2] = {};
+    int16_t butterfly[2][64][64][2][2] = {};
     // The captured piece is All for a promotion or an en passant capture, where
     // the destination square is empty, so that dimension holds one slot more
     // than there are pieces.
-    int32_t capturedPieceHistory[14][64][15] = {};
-    int32_t pieceTo[14][64][2][2] = {};
+    int16_t capturedPieceHistory[14][64][15] = {};
+    int16_t pieceTo[14][64][2][2] = {};
 
 	// A continuation table is cleared lazily: clear() only starts a new
 	// generation, and a slice still stamped with an older one is zeroed the
