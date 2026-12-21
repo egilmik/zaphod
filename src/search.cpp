@@ -813,10 +813,9 @@ int Search::drawScore() {
 
 
 void Search::prefetchChild(Board& board, Move move) {
-    const HashKeys keys = board.estimateKeysAfter(move);
-    tt.prefetch(keys.hashKey);
-    history.prefetchCorrection(board.getOtherSide(), keys);
-    __builtin_prefetch(&evalCache[keys.hashKey & (EVAL_CACHE_SIZE - 1)]);
+    const uint64_t hk = board.estimateKeyAfter(move);
+    tt.prefetch(hk);
+    __builtin_prefetch(&evalCache[hk & (EVAL_CACHE_SIZE - 1)]);
 }
 
 int Search::evaluate(Board &board)

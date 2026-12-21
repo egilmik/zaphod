@@ -58,7 +58,7 @@ public:
     }
 
     [[nodiscard]] inline ContSlice* contSlice(BitBoardEnum prevPiece, uint32_t prevTo) {
-        return &continuation->data[prevPiece][prevTo];
+        return continuation->slice(prevPiece, prevTo);
     }
 
     [[nodiscard]] inline int32_t contScore(ContSlice* const* slices, BitBoardEnum piece, uint32_t to, int ply) {
@@ -139,7 +139,7 @@ public:
 
     
     [[nodiscard]] inline ContSlice* contCorrectionSlice(BitBoardEnum prevPiece, uint32_t prevTo) {
-        return &contCorrectionHistory->data[prevPiece][prevTo];
+        return contCorrectionHistory->slice(prevPiece, prevTo);
     }
 
     [[nodiscard]] inline int32_t contCorrectionScore(ContSlice* const* slices, BitBoardEnum piece, uint32_t to, int ply) {
@@ -176,16 +176,6 @@ public:
     }
 
     // diff = bestScore - rawStaticEval, in centipawns
-    // Starts loading the entries correction(stm, keys) will read.
-    void prefetchCorrection(BitBoardEnum stm, const HashKeys& keys) const {
-        const int side = (stm == Black);
-        __builtin_prefetch(&corrHist->pawnCorrection[side][corrIndex(keys.pawnHash)]);
-        __builtin_prefetch(&corrHist->nonPawnCorrection[0][side][corrIndex(keys.nonPawnKey[0])]);
-        __builtin_prefetch(&corrHist->nonPawnCorrection[1][side][corrIndex(keys.nonPawnKey[1])]);
-        __builtin_prefetch(&corrHist->minorPieceCorrection[side][corrIndex(keys.minorPieceKey)]);
-        __builtin_prefetch(&corrHist->majorPieceCorrection[side][corrIndex(keys.majorPieceKey)]);
-    }
-
     inline void updateCorrection(BitBoardEnum stm, HashKeys keys, int diff, int depth) {
         int side = (stm == Black);
 
@@ -199,14 +189,14 @@ public:
 
     void clear() {
         std::memset(&butterfly, 0, sizeof(butterfly));
-		std::memset(continuation.get(), 0, sizeof(ContTable));
+		continuation->clear();
         std::memset(&capturedPieceHistory, 0, sizeof(capturedPieceHistory));
         std::memset(&pieceTo, 0, sizeof(pieceTo));
         std::memset(&corrHist->pawnCorrection, 0, sizeof(corrHist->pawnCorrection));
         std::memset(&corrHist->nonPawnCorrection, 0, sizeof(corrHist->nonPawnCorrection));
         std::memset(&corrHist->minorPieceCorrection, 0, sizeof(corrHist->minorPieceCorrection));
         std::memset(&corrHist->majorPieceCorrection, 0, sizeof(corrHist->majorPieceCorrection));
-        std::memset(contCorrectionHistory.get(), 0, sizeof(ContTable));
+        contCorrectionHistory->clear();
     }
 
 private:
@@ -221,8 +211,33 @@ private:
     int32_t capturedPieceHistory[14][64][15] = {};
     int32_t pieceTo[14][64][2][2] = {};
 
+	// A continuation table is cleared lazily: clear() only starts a new
+	// generation, and a slice still stamped with an older one is zeroed the
+	// first time it is handed out. Every read and write goes through
+	// slice(), so the scores seen are the same as after zeroing everything,
+	// without writing megabytes for the slices a search never reaches.
 	struct ContTable {
-			int16_t data[14][64][14][64] = {};
+		int16_t data[14][64][14][64] = {};
+		uint16_t stamp[14][64] = {};
+		uint16_t generation = 1;
+
+		[[nodiscard]] inline ContSlice* slice(BitBoardEnum prevPiece, uint32_t prevTo) {
+			ContSlice* s = &data[prevPiece][prevTo];
+			uint16_t& st = stamp[prevPiece][prevTo];
+			if (st != generation) [[unlikely]] {
+				std::memset(s, 0, sizeof(ContSlice));
+				st = generation;
+			}
+			return s;
+		}
+
+		void clear() {
+			if (++generation == 0) {
+				// Wrapped around: no stamp may match by accident.
+				std::memset(stamp, 0, sizeof(stamp));
+				generation = 1;
+			}
+		}
 	};
 
 	LargePages::Ptr<ContTable> continuation = LargePages::make<ContTable>();

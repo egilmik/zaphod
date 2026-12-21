@@ -114,14 +114,29 @@ class MoveGenerator {
         }
 
         // Expects key to be set for every move from `from` on.
+        // Keys are unique (no two moves share a value), so the maximum is
+        // one move whichever way it is searched for. Two running maxima, for
+        // the even and odd positions, halve the chain of dependent compares.
         static inline void pickBest(ScoredMove* moves, int from, int count) {
             int best = from;
             int64_t bestKey = moves[from].key;
-            for (int i = from + 1; i < count; i++) {
+            int best2 = from;
+            int64_t bestKey2 = bestKey;
+            int i = from + 1;
+            for (; i + 1 < count; i += 2) {
+                const int64_t k = moves[i].key;
+                const int64_t k2 = moves[i + 1].key;
+                best = k > bestKey ? i : best;
+                bestKey = k > bestKey ? k : bestKey;
+                best2 = k2 > bestKey2 ? i + 1 : best2;
+                bestKey2 = k2 > bestKey2 ? k2 : bestKey2;
+            }
+            if (i < count) {
                 const int64_t k = moves[i].key;
                 best = k > bestKey ? i : best;
                 bestKey = k > bestKey ? k : bestKey;
             }
+            best = bestKey2 > bestKey ? best2 : best;
             if (best != from) {
                 std::swap(moves[from], moves[best]);
             }
