@@ -62,6 +62,7 @@ int64_t NNUEQ::VectorizedSCReLU_AVX2(const int16_t* __restrict stmAcc,const int1
         return _mm256_madd_epi16(clamped, _mm256_mullo_epi16(clamped, weights));
     };
 
+#pragma GCC unroll 16
     for (int i = 0; i < H; i += 32) {
         sumStm0 = _mm256_add_epi32(sumStm0, activate(stmAcc, wStm, i));
         sumStm1 = _mm256_add_epi32(sumStm1, activate(stmAcc, wStm, i + 16));
@@ -119,21 +120,20 @@ void NNUEQ::refresh(int index) {
 
     for (int i = base + 1; i <= index; ++i) {
         const Delta& d = deltas[i];
-        for (int side = 0; side < 2; ++side) {
-            const int16_t* __restrict src = stack[i - 1].values[side];
-            int16_t* __restrict dst = stack[i].values[side];
-
-            const int16_t* addRows[MAX_DELTAS];
-            const int16_t* subRows[MAX_DELTAS];
-            const int nAdd = d.nAdd;
-            const int nSub = d.nSub;
-            for (int k = 0; k < nAdd; ++k) addRows[k] = weights + d.add[k][side] * H;
-            for (int k = 0; k < nSub; ++k) subRows[k] = weights + d.sub[k][side] * H;
-
+        const int nAdd = d.nAdd;
+        const int nSub = d.nSub;
 #if defined(__AVX2__)
-            if (nAdd == 1 && nSub == 1) {
-                const int16_t* a0 = addRows[0];
-                const int16_t* s0 = subRows[0];
+        // A plain move (one feature added, one removed) and a capture (one
+        // added, two removed) are nearly all the updates. The shape is
+        // decided once for both perspectives and the fixed length loops are
+        // unrolled, so the update is straight line code.
+        if (nAdd == 1 && nSub == 1) {
+            for (int side = 0; side < 2; ++side) {
+                const int16_t* __restrict src = stack[i - 1].values[side];
+                int16_t* __restrict dst = stack[i].values[side];
+                const int16_t* a0 = weights + d.add[0][side] * H;
+                const int16_t* s0 = weights + d.sub[0][side] * H;
+#pragma GCC unroll 32
                 for (int j = 0; j < H; j += 16) {
                     __m256i v = _mm256_load_si256((const __m256i*)(src + j));
                     v = _mm256_adds_epi16(v, _mm256_loadu_si256((const __m256i*)(a0 + j)));
@@ -141,10 +141,17 @@ void NNUEQ::refresh(int index) {
                     _mm256_store_si256((__m256i*)(dst + j), v);
                 }
             }
-            else if (nAdd == 1 && nSub == 2) {
-                const int16_t* a0 = addRows[0];
-                const int16_t* s0 = subRows[0];
-                const int16_t* s1 = subRows[1];
+            stack[i].computed = true;
+            continue;
+        }
+        if (nAdd == 1 && nSub == 2) {
+            for (int side = 0; side < 2; ++side) {
+                const int16_t* __restrict src = stack[i - 1].values[side];
+                int16_t* __restrict dst = stack[i].values[side];
+                const int16_t* a0 = weights + d.add[0][side] * H;
+                const int16_t* s0 = weights + d.sub[0][side] * H;
+                const int16_t* s1 = weights + d.sub[1][side] * H;
+#pragma GCC unroll 32
                 for (int j = 0; j < H; j += 16) {
                     __m256i v = _mm256_load_si256((const __m256i*)(src + j));
                     v = _mm256_adds_epi16(v, _mm256_loadu_si256((const __m256i*)(a0 + j)));
@@ -153,15 +160,27 @@ void NNUEQ::refresh(int index) {
                     _mm256_store_si256((__m256i*)(dst + j), v);
                 }
             }
-            else {
-                for (int j = 0; j < H; j += 16) {
-                    __m256i v = _mm256_load_si256((const __m256i*)(src + j));
-                    for (int k = 0; k < nAdd; ++k)
-                        v = _mm256_adds_epi16(v, _mm256_loadu_si256((const __m256i*)(addRows[k] + j)));
-                    for (int k = 0; k < nSub; ++k)
-                        v = _mm256_subs_epi16(v, _mm256_loadu_si256((const __m256i*)(subRows[k] + j)));
-                    _mm256_store_si256((__m256i*)(dst + j), v);
-                }
+            stack[i].computed = true;
+            continue;
+        }
+#endif
+        for (int side = 0; side < 2; ++side) {
+            const int16_t* __restrict src = stack[i - 1].values[side];
+            int16_t* __restrict dst = stack[i].values[side];
+
+            const int16_t* addRows[MAX_DELTAS];
+            const int16_t* subRows[MAX_DELTAS];
+            for (int k = 0; k < nAdd; ++k) addRows[k] = weights + d.add[k][side] * H;
+            for (int k = 0; k < nSub; ++k) subRows[k] = weights + d.sub[k][side] * H;
+
+#if defined(__AVX2__)
+            for (int j = 0; j < H; j += 16) {
+                __m256i v = _mm256_load_si256((const __m256i*)(src + j));
+                for (int k = 0; k < nAdd; ++k)
+                    v = _mm256_adds_epi16(v, _mm256_loadu_si256((const __m256i*)(addRows[k] + j)));
+                for (int k = 0; k < nSub; ++k)
+                    v = _mm256_subs_epi16(v, _mm256_loadu_si256((const __m256i*)(subRows[k] + j)));
+                _mm256_store_si256((__m256i*)(dst + j), v);
             }
 #else
             for (int j = 0; j < H; ++j) {
