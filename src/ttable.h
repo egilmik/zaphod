@@ -66,6 +66,13 @@ public:
         nrOfBuckets = size;
         if (nrOfBuckets == 0) nrOfBuckets = 1024;   // safety in case sizeMB==0
         table.reset(allocateBuckets(nrOfBuckets));
+        // Past this many written buckets a full clear is cheaper than
+        // walking the list.
+        maxDirty = std::max<uint64_t>(1024, nrOfBuckets / 16);
+        dirty.clear();
+        dirty.shrink_to_fit();
+        dirty.reserve(std::min<uint64_t>(maxDirty, 1 << 16));
+        dirtyOverflow = true;
         clear();
     }
 
@@ -81,29 +88,18 @@ public:
     TTable& operator=(const TTable&) = delete;
 
     void clear() noexcept {
-        // Clearing a large table is bound by memory bandwidth, which one core
-        // cannot saturate. Split the work over the available hardware threads.
-        const size_t bytes = nrOfBuckets * sizeof(Bucket);
-        char* base = reinterpret_cast<char*>(table.get());
-        unsigned threadCount = std::max(1u, std::thread::hardware_concurrency());
-        constexpr size_t minBytesPerThread = size_t(16) << 20;
-        threadCount = static_cast<unsigned>(std::min<size_t>(threadCount, std::max<size_t>(1, bytes / minBytesPerThread)));
-
-        if (threadCount <= 1) {
-            std::memset(base, 0, bytes);
+        if (dirtyOverflow) {
+            clearAll();
         }
         else {
-            const size_t chunk = (bytes / threadCount + 63) & ~size_t(63);
-            std::vector<std::thread> workers;
-            workers.reserve(threadCount - 1);
-            for (unsigned t = 1; t < threadCount; t++) {
-                const size_t begin = std::min(bytes, chunk * t);
-                const size_t end = std::min(bytes, begin + chunk);
-                workers.emplace_back([=] { std::memset(base + begin, 0, end - begin); });
+            // Only the buckets written since the last clear can hold
+            // anything, the rest are still zero.
+            for (uint64_t i : dirty) {
+                table[i] = Bucket{};
             }
-            std::memset(base, 0, std::min(bytes, chunk));
-            for (auto& w : workers) w.join();
         }
+        dirty.clear();
+        dirtyOverflow = false;
         tableAge = 0;
     }
 
@@ -140,7 +136,48 @@ public:
     }
 
 private:
-    
+    // Zero the whole table, split over the available hardware threads since
+    // a large clear is bound by memory bandwidth, which one core cannot
+    // saturate.
+    void clearAll() noexcept {
+        const size_t bytes = nrOfBuckets * sizeof(Bucket);
+        char* base = reinterpret_cast<char*>(table.get());
+        unsigned threadCount = std::max(1u, std::thread::hardware_concurrency());
+        constexpr size_t minBytesPerThread = size_t(16) << 20;
+        threadCount = static_cast<unsigned>(std::min<size_t>(threadCount, std::max<size_t>(1, bytes / minBytesPerThread)));
+
+        if (threadCount <= 1) {
+            std::memset(base, 0, bytes);
+            return;
+        }
+
+        const size_t chunk = (bytes / threadCount + 63) & ~size_t(63);
+        std::vector<std::thread> workers;
+        workers.reserve(threadCount - 1);
+        for (unsigned t = 1; t < threadCount; t++) {
+            const size_t begin = std::min(bytes, chunk * t);
+            const size_t end = std::min(bytes, begin + chunk);
+            workers.emplace_back([=] { std::memset(base + begin, 0, end - begin); });
+        }
+        std::memset(base, 0, std::min(bytes, chunk));
+        for (auto& w : workers) w.join();
+    }
+
+    // Called before a bucket is written. Remembers buckets going from all
+    // zero to written, so clear() can zero just those.
+    inline void markDirty(uint64_t bucketIndex, const void* bucket) noexcept {
+        if (dirtyOverflow) return;
+        uint64_t words[sizeof(Bucket) / sizeof(uint64_t)];
+        std::memcpy(words, bucket, sizeof(words));
+        uint64_t any = 0;
+        for (uint64_t w : words) any |= w;
+        if (any) return;
+        if (dirty.size() >= maxDirty) {
+            dirtyOverflow = true;
+            return;
+        }
+        dirty.push_back(bucketIndex);
+    }
 
     inline uint64_t index(uint64_t key) const noexcept { 
         return static_cast<uint64_t>((static_cast<u128>(key) * static_cast<u128>(nrOfBuckets)) >> 64);
@@ -184,6 +221,7 @@ private:
     };
     // Buckets are allocated raw and cleared with memset.
     static_assert(std::is_trivially_copyable_v<Bucket>);
+    static_assert(sizeof(Bucket) % sizeof(uint64_t) == 0);
 
 
     // The table is probed at random, so with 4 KiB pages nearly every probe
@@ -220,6 +258,9 @@ private:
 
     std::unique_ptr<Bucket[], BucketDeleter> table;
     uint64_t nrOfBuckets = 0;
+    std::vector<uint64_t> dirty;
+    uint64_t maxDirty = 0;
+    bool dirtyOverflow = true;
     uint32_t tableAge = 0;
 };
 

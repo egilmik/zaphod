@@ -26,6 +26,8 @@ struct alignas(64) MoveUndoInfo {
     int8_t halfMoveClock = 0; // 1 byte
     int8_t fullMoveClock = 1;
     int8_t enPassantSqCopy = -1; // 1 byte
+    bool pinsValid = false;
+    bool threatsValid = false;
 };
 
 struct HashKeys {
@@ -173,8 +175,23 @@ class Board {
         BitBoard getKnightMask(int square) { return knightmask[square]; };
         BitBoard getKingMask(int square) { return kingMask[square]; };
 
-        void addPiece(int sq, BitBoardEnum piece, BitBoardEnum color);
-        void removePiece(int sq, BitBoardEnum color);
+        inline void addPiece(int sq, BitBoardEnum piece, BitBoardEnum color);
+        inline void removePiece(int sq, BitBoardEnum color);
+
+        // Only the bitboards and the mailbox. For unmaking a move, where the
+        // hash keys and the NNUE accumulator are restored from history.
+        inline void putPieceOnly(int sq, BitBoardEnum piece, BitBoardEnum color) {
+            mailBoxBoard[sq] = piece;
+            bitBoardArray[All] |= sqBB[sq];
+            bitBoardArray[piece] |= sqBB[sq];
+            bitBoardArray[color] |= sqBB[sq];
+        }
+        inline void takePieceOnly(int sq, BitBoardEnum color) {
+            bitBoardArray[All] &= ~sqBB[sq];
+            bitBoardArray[color] &= ~sqBB[sq];
+            bitBoardArray[mailBoxBoard[sq]] &= ~sqBB[sq];
+            mailBoxBoard[sq] = All;
+        }
 
         void parseFen(std::string fen);
         std::string boardToString();
@@ -182,7 +199,11 @@ class Board {
         static void setBit(BitBoard &board, int bitNr);        
         bool checkBit(BitBoard &board, int bitNr);
         bool checkBit(BitBoardEnum piece, int bitNr);
-        static int popLsb(BitBoard& board);
+        static inline int popLsb(BitBoard& board) {
+            int lsb = __builtin_ctzll(board);
+            board &= board - 1;
+            return lsb;
+        }
         int countSetBits(BitBoardEnum piece) { return __builtin_popcountll(bitBoardArray[piece]); };
         static int countSetBits(unsigned long long board) { return __builtin_popcountll(board); };
         bool makeMove(Move move);       
@@ -222,9 +243,18 @@ class Board {
         bool getCastleRightsBQ(){return castleBQ;};
 
         BitBoard getCheckers() { return checkers; };
-        BitBoard getPins() { return pins; };
-        BitBoard getSnipers() { return snipers; };
-        BitBoard getThreats() { return threats; };
+        BitBoard getPins() {
+            if (!pinsValid) calculateSnipersPins();
+            return pins;
+        };
+        BitBoard getSnipers() {
+            if (!pinsValid) calculateSnipersPins();
+            return snipers;
+        };
+        BitBoard getThreats() {
+            if (!threatsValid) calculateThreats();
+            return threats;
+        };
 
         inline bool isCheck() {
             return checkers != 0;
@@ -286,7 +316,8 @@ class Board {
         void parseFenPosition(char value, int &bitCout);
         void clearBoard();
 
-        void calculateCheckersSnipersPins();
+        void calculateCheckers();
+        void calculateSnipersPins();
         BitBoard calculateSnipers(int kingSquare, BitBoardEnum attackerColor);
 	    void calculateThreats();
 
@@ -300,6 +331,9 @@ class Board {
         BitBoard pins = 0;
         BitBoard snipers = 0;
 	    BitBoard threats = 0;
+        // pins/snipers and threats are computed on demand.
+        bool pinsValid = false;
+        bool threatsValid = false;
 
         MoveUndoInfo moveHistory[MAXMOVEHISTORY];
         HashKeys keyHistory[MAXMOVEHISTORY];

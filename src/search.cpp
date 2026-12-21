@@ -8,8 +8,29 @@
 #include "tools.h"
 #include "see.h"
 #include <vector>
+#include <cmath>
 
 using namespace zaphod::params;
+
+namespace {
+    // int(ln(x) * 100), the term LMR uses, for the small values it sees.
+    struct LogTable {
+        static constexpr int SIZE = 256;
+        int values[SIZE];
+        LogTable() {
+            values[0] = 0;
+            for (int i = 1; i < SIZE; i++) {
+                values[i] = std::log(i) * 100;
+            }
+        }
+    };
+    const LogTable logTable;
+
+    inline int log100(int x) {
+        if (x > 0 && x < LogTable::SIZE) return logTable.values[x];
+        return std::log(x) * 100;
+    }
+}
 
 Search::Search() {
 }
@@ -340,8 +361,11 @@ int Search::negamax(Board& board, int depth, int alpha, int beta, int ply, bool 
     }
 
     MoveGenerator& moveGen = moveGenStack[ply];
-    std::vector<Move> failLowQuiet;
-    std::vector<Move> failLowNoisy;
+    // Every move a position can have fits, see MoveGenerator.
+    Move failLowQuiet[256];
+    Move failLowNoisy[256];
+    int failLowQuietCount = 0;
+    int failLowNoisyCount = 0;
 
     History::ContSlice* conts[History::CONT_PLIES] = {};
     for(int i = 0; i < History::CONT_PLIES; i++){
@@ -357,7 +381,9 @@ int Search::negamax(Board& board, int depth, int alpha, int beta, int ply, bool 
     int moveCounter = 0;
     Move move;
     while ((move = moveGen.next())) {
-        
+        // Start fetching the child's TT entry as early as possible.
+        tt.prefetch(board.estimateKeyAfter(move));
+
         bool isPromo = move.getMoveType() == PROMOTION;
         bool isCapture = board.getPieceOnSquare(move.to()) != All;
         bool isNoisy = isCapture || isPromo;
@@ -420,7 +446,6 @@ int Search::negamax(Board& board, int depth, int alpha, int beta, int ply, bool 
         }
 	    BitBoardEnum movedPiece = board.getPieceOnSquare(move.from());
         BitBoardEnum capturedPiece = board.getPieceOnSquare(move.to());
-        tt.prefetch(board.estimateKeyAfter(move));
         board.makeMove(move);
 	    ss[ply].movedPiece = movedPiece;
 	    ss[ply].move = move;
@@ -448,8 +473,8 @@ int Search::negamax(Board& board, int depth, int alpha, int beta, int ply, bool 
         ////////////
 
         if (depth >= 2 && moveCounter > 1 + isRoot) {
-            int lnDepth = std::log(depth) * 100;
-            int lnMoves = std::log(moveCounter) * 100;
+            int lnDepth = log100(depth);
+            int lnMoves = log100(moveCounter);
             int base = (isCapture ? lmrBaseNoisy() : lmrBaseQuiet());
             int divider = (isCapture ? lmrDividerNoisy() : lmrDividerQuiet());
             int r = (int)std::max(0, base + lnDepth*lnMoves  / divider);
@@ -532,10 +557,10 @@ int Search::negamax(Board& board, int depth, int alpha, int beta, int ply, bool 
 
         if (move != bestMove) {
             if (!isNoisy) {
-                failLowQuiet.push_back(move);
+                failLowQuiet[failLowQuietCount++] = move;
             }
             else {
-                failLowNoisy.push_back(move);
+                failLowNoisy[failLowNoisyCount++] = move;
             }
         }
 
@@ -555,7 +580,8 @@ int Search::negamax(Board& board, int depth, int alpha, int beta, int ply, bool 
             history.updatePieceToScore(board.getPieceOnSquare(bestMove.from()), bestMove, board.getThreats(), bonus);
 
             int penalty = -std::clamp(depth * quietHistPenaltyDepthScale() - quietHistPenaltyOffset(), 0, quietHistMaxPenalty());
-            for (Move move : failLowQuiet) {
+            for (int i = 0; i < failLowQuietCount; i++) {
+                Move move = failLowQuiet[i];
                 history.updateButterflyScore(board.getSideToMove(), move, board.getThreats(), penalty);
 		        history.updateContScore(conts, board.getPieceOnSquare(move.from()), move.to(), penalty);
                 history.updatePieceToScore(board.getPieceOnSquare(move.from()), move, board.getThreats(), penalty);
@@ -566,7 +592,8 @@ int Search::negamax(Board& board, int depth, int alpha, int beta, int ply, bool 
             history.updateCapturedPiece(board.getPieceOnSquare(bestMove.from()), bestMove.to(), board.getPieceOnSquare(bestMove.to()),bonus);
 
             int penalty = -std::clamp(depth * noisyHistPenaltyDepthScale() - noisyHistPenaltyOffset(), 0, noisyHistMaxPenalty());
-            for (Move move : failLowNoisy) {
+            for (int i = 0; i < failLowNoisyCount; i++) {
+                Move move = failLowNoisy[i];
                 history.updateCapturedPiece(board.getPieceOnSquare(move.from()), move.to(), board.getPieceOnSquare(move.to()), penalty);
             }
             
@@ -720,9 +747,12 @@ int Search::qsearch(Board &board, int alpha, int beta,int depth, int ply, bool p
     
     MoveGenerator& moveGen = moveGenStack[ply];
     moveGen.init(board, tte.type != TType::NO_TYPE ? tte.move : Move{}, true, &history);
+    moveGen.setPrefetchTable(&tt);
     int moveCounter = 0;
     Move move;
     while((move = moveGen.next())){
+        // Start fetching the child's TT entry as early as possible.
+        tt.prefetch(board.estimateKeyAfter(move));
         /*
         if (board.getPieceOnSquare(move.to()) != All) {
             int seeScore = see(board, move.from(), move.to(), board.getSideToMove());
@@ -737,14 +767,13 @@ int Search::qsearch(Board &board, int alpha, int beta,int depth, int ply, bool p
         //////////////////////////
         // Futility pruning
         //////////////////////////
-        if (isCapture && !inCheck && futilityValue <= alpha && 0 > See::see(board, move.from(), move.to(), board.getSideToMove())) {
+        if (isCapture && !inCheck && futilityValue <= alpha && 0 > moveGen.seeOfLastMove(move)) {
             qsearchFutilityPruningHit++;
             continue;
         }
         
 	    BitBoardEnum movedPiece = board.getPieceOnSquare(move.from());
         BitBoardEnum capturedPiece = board.getPieceOnSquare(move.to());
-        tt.prefetch(board.estimateKeyAfter(move));
         board.makeMove(move);
 	    ss[ply].movedPiece = movedPiece;
 	    ss[ply].move = move;
@@ -784,7 +813,20 @@ int Search::drawScore() {
 
 int Search::evaluate(Board &board)
 {
-    return board.evaluate();
+    // The index covers the low EVAL_CACHE_BITS bits of the key and the entry
+    // keeps bits 16 to 63, so together they check the whole key.
+    static_assert(EVAL_CACHE_BITS >= 16, "part of the key would go unchecked");
+    const uint64_t key = board.getHashKey();
+    uint64_t& entry = evalCache[key & (EVAL_CACHE_SIZE - 1)];
+    constexpr uint64_t KEY_MASK = ~uint64_t(0xFFFF);
+    if ((entry & KEY_MASK) == (key & KEY_MASK) && entry != 0) {
+        return static_cast<int16_t>(entry & 0xFFFF);
+    }
+
+    // NNUEQ::forward clamps to +-30000, so the evaluation fits in 16 bits.
+    const int eval = board.evaluate();
+    entry = (key & KEY_MASK) | static_cast<uint16_t>(static_cast<int16_t>(eval));
+    return eval;
 }
 
 void Search::setNewGame() {

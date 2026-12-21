@@ -29,6 +29,7 @@ void MoveGenerator::init(Board& b, Move tt, bool onlyCaptures, History *hist, Hi
     onlyNoisy = onlyCaptures;
     history = hist;
     contSlices = cont;
+    prefetchTable = nullptr;
     ttMove = tt;
     skipQuiets = false;
 
@@ -164,6 +165,7 @@ bool MoveGenerator::isMoveLegalSliders(Move move, bool isCapture, BitBoard moves
 }
 
 Move MoveGenerator::next() {
+    lastHasSee = false;
 
   
 
@@ -202,9 +204,14 @@ Move MoveGenerator::next() {
         case GOOD_NOISY:
             
             //Return good noisy
-            if (noisyIdx < noisyCount && noisyMoves[noisyIdx].score > 0) {
-                return noisyMoves[noisyIdx++].move;
-            } 
+            if (noisyIdx < noisyCount) {
+                pickBest(noisyMoves, noisyIdx, noisyCount);
+                if (noisyMoves[noisyIdx].score > 0) {
+                    lastHasSee = noisyMoves[noisyIdx].hasSee;
+                    lastSee = noisyMoves[noisyIdx].see;
+                    return noisyMoves[noisyIdx++].move;
+                }
+            }
 
             // if no moves left, next stage
             currentStage = GEN_QUIET;
@@ -235,6 +242,7 @@ Move MoveGenerator::next() {
             // if no more moves left, next stage
             if (!skipQuiets) {
                 if (quietIdx < quietCount) {
+                    pickBest(quietMoves, quietIdx, quietCount);
                     return quietMoves[quietIdx++].move;
                 }
             }
@@ -246,6 +254,9 @@ Move MoveGenerator::next() {
             //Return bad noisy
             // if no more moves left, next stage
             if (noisyIdx < noisyCount) {
+                pickBest(noisyMoves, noisyIdx, noisyCount);
+                lastHasSee = noisyMoves[noisyIdx].hasSee;
+                lastSee = noisyMoves[noisyIdx].see;
                 return noisyMoves[noisyIdx++].move;
             }
             currentStage = END;
@@ -276,19 +287,22 @@ void MoveGenerator::sortNoisyMoves() {
         //TODO - This does not handle En passant properly. En passant get 0 score
         if (board->getPieceOnSquare(move.to()) != All) {
             score = history->capturedPieceScore(board->getPieceOnSquare(move.from()), move.to(), board->getPieceOnSquare(move.to()))/16;
-            score += see(*board, move.from(), move.to(), board->getSideToMove());
+            const int seeValue = see(*board, move.from(), move.to(), board->getSideToMove());
+            noisyMoves[i].see = seeValue;
+            noisyMoves[i].hasSee = true;
+            score += seeValue;
         }
 
         if (move.getMoveType() == PROMOTION && move.getPromotionType(White) == Q) {
             score += pieceMaterialScoreArray[Q] - pieceMaterialScoreArray[P];
         }
+
+        if (prefetchTable) {
+            prefetchTable->prefetch(board->estimateKeyAfter(move));
+        }
     }
 
-    std::stable_sort(noisyMoves, noisyMoves+noisyCount,
-        [](const ScoredMove& a, const ScoredMove& b) {
-            if (a.score != b.score) return a.score > b.score;     // strict order
-            return a.move.value < b.move.value;                   // total tie-break
-        });
+    // Ordered lazily by next(), see pickBest().
 }
 
 void MoveGenerator::scoreQuietMoves() {
@@ -313,11 +327,7 @@ void MoveGenerator::scoreQuietMoves() {
         }	       
     }
 
-    std::stable_sort(quietMoves, quietMoves+quietCount,
-        [](const ScoredMove& a, const ScoredMove& b) {
-            if (a.score != b.score) return a.score > b.score;     // strict order
-            return a.move.value < b.move.value;                   // total tie-break
-        });
+    // Ordered lazily by next(), see pickBest().
 
 }
 

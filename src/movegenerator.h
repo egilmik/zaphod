@@ -4,7 +4,10 @@
 #include "board.h"
 #include "move.h"
 #include <vector>
+#include <utility>
 #include "history.h"
+#include "ttable.h"
+#include "see.h"
 
 enum Stage {
     TT_MOVE,
@@ -19,6 +22,9 @@ enum Stage {
 struct ScoredMove {
     int score = 0;
     Move move;
+    // Static exchange evaluation of a capture, valid when hasSee is set.
+    bool hasSee = false;
+    int see = 0;
 };
 
 class MoveGenerator {
@@ -30,6 +36,19 @@ class MoveGenerator {
 
         int getLegalMoves() {
             return noisyCount + quietCount;
+        }
+
+        // When set, the TT entries of the positions after the noisy moves
+        // are prefetched as soon as those moves are generated.
+        void setPrefetchTable(const TTable* table) {
+            prefetchTable = table;
+        }
+
+        // SEE of the move next() returned last. Reuses the value worked out
+        // while ordering the captures when there is one.
+        int seeOfLastMove(Move move) {
+            if (lastHasSee) return lastSee;
+            return See::see(*board, move.from(), move.to(), board->getSideToMove());
         }
 
         void skipQuiet() {
@@ -55,8 +74,8 @@ class MoveGenerator {
         bool isMoveLegal(Move move);
         bool isMoveLegalSliders(Move move, bool isCapture, BitBoard moves, BitBoard pieceBoard, BitBoard enemyBoard, BitBoard emptySquares);
 
-	    inline void addNoisy(Move m){ noisyMoves[noisyCount++] = { 0, m}; }
-	    inline void addQuiet(Move m){ quietMoves[quietCount++] = { 0, m}; }
+	    inline void addNoisy(Move m){ noisyMoves[noisyCount++] = { 0, m, false, 0}; }
+	    inline void addQuiet(Move m){ quietMoves[quietCount++] = { 0, m, false, 0}; }
 
         void generatePawnNoisy();
         void generatePawnQuiet();
@@ -71,11 +90,34 @@ class MoveGenerator {
         void generateKingNoisy();
         void generateKingQuiet();
         
+        // Moves are handed out best first: highest score, ties broken by the
+        // lowest move value. That is a total order, so picking the best of
+        // the remaining moves on demand gives the same sequence as sorting
+        // the list up front, without sorting what a cutoff never reaches.
+        static inline void pickBest(ScoredMove* moves, int from, int count) {
+            // Higher score first, then the lower move value: one signed
+            // 64 bit key orders both.
+            auto key = [](const ScoredMove& m) {
+                return (static_cast<int64_t>(m.score) << 32) | static_cast<int64_t>(0xFFFFFFFFu - m.move.value);
+            };
+            int best = from;
+            int64_t bestKey = key(moves[from]);
+            for (int i = from + 1; i < count; i++) {
+                const int64_t k = key(moves[i]);
+                best = k > bestKey ? i : best;
+                bestKey = k > bestKey ? k : bestKey;
+            }
+            if (best != from) {
+                std::swap(moves[from], moves[best]);
+            }
+        }
+
         void sortNoisyMoves();
         void scoreQuietMoves();
 
         Board* board;
         History* history;
+        const TTable* prefetchTable = nullptr;
 	    History::ContSlice* const* contSlices = nullptr;
         
             
@@ -89,6 +131,8 @@ class MoveGenerator {
         bool onlyNoisy = false;
         bool ttMoveFound = false;
         bool skipQuiets = false;
+        bool lastHasSee = false;
+        int lastSee = 0;
 };
 
 #endif

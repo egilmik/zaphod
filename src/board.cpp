@@ -319,7 +319,10 @@ void Board::toggleHashKeys(BitBoardEnum piece, int sq) {
     if (type == R || type == Q || type == K) majorPieceKey ^= key;
 }
 
-void Board::addPiece(int sq, BitBoardEnum piece, BitBoardEnum color)
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((always_inline))
+#endif
+inline void Board::addPiece(int sq, BitBoardEnum piece, BitBoardEnum color)
 {
     assert(piece != All);
     nnue.addPiece(piece, sq);
@@ -331,7 +334,10 @@ void Board::addPiece(int sq, BitBoardEnum piece, BitBoardEnum color)
     bitBoardArray[color] |= sqBB[sq];
 }
 
-void Board::removePiece(int sq, BitBoardEnum color)
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((always_inline))
+#endif
+inline void Board::removePiece(int sq, BitBoardEnum color)
 {
 
     assert(mailBoxBoard[sq] != All);
@@ -400,10 +406,9 @@ bool Board::hasInsufficientMaterial() {
 
 }
 
-void Board::calculateCheckersSnipersPins() {
+void Board::calculateSnipersPins() {
     BitBoard king = getBitboard(K + getSideToMove());
-    BitBoard kingCopy = king;
-    int kingSquare = Board::popLsb(kingCopy);
+    int kingSquare = Board::popLsb(king);
     snipers = calculateSnipers(kingSquare, getOtherSide());
     BitBoard sniperCopy = snipers;
 
@@ -418,6 +423,13 @@ void Board::calculateCheckersSnipersPins() {
             pins |= potentialPinned & getBitboard(getSideToMove());
         }
     }
+    pinsValid = true;
+}
+
+void Board::calculateCheckers() {
+    BitBoard king = getBitboard(K + getSideToMove());
+    BitBoard kingCopy = king;
+    int kingSquare = Board::popLsb(kingCopy);
 
     //  Finding pieces giving check to the current side to move
     checkers = 0;
@@ -536,7 +548,8 @@ void Board::parseFen(std::string fen){
     hashKey = generateHashKey();
     pawnHashKey = generatePawnHashKey();
     historyPly = 0;
-    calculateCheckersSnipersPins();
+    calculateCheckers();
+    calculateSnipersPins();
     calculateThreats();
 }
 
@@ -777,12 +790,7 @@ bool Board::checkBit(BitBoardEnum piece, int bitNr)
     return (board >> bitNr) & 1U;    
 }
 
-int Board::popLsb(BitBoard& board)
-{   
-    int lsb = __builtin_ctzll(board);
-    board &= board - 1;
-    return lsb;
-}
+
 
 bool Board::makeMove(Move move) {
 
@@ -799,6 +807,8 @@ bool Board::makeMove(Move move) {
     histMove->pins = pins;
     histMove->snipers = snipers;
     histMove->threats = threats;
+    histMove->pinsValid = pinsValid;
+    histMove->threatsValid = threatsValid;
 
     HashKeys* hashKeys = &keyHistory[historyPly];
     hashKeys->hashKey = hashKey;
@@ -1025,8 +1035,11 @@ bool Board::makeMove(Move move) {
 
     changeSideToMove();
 
-    calculateCheckersSnipersPins();
-    calculateThreats();
+    // Pins and threats are worked out when first asked for, many positions
+    // are left before that.
+    calculateCheckers();
+    pinsValid = false;
+    threatsValid = false;
 
     return true;
 }
@@ -1044,6 +1057,8 @@ void Board::revertLastMove()
     snipers = info->snipers;
     pins = info->pins;
     threats = info->threats;
+    pinsValid = info->pinsValid;
+    threatsValid = info->threatsValid;
 
     castleWK = (info->castleMask & 1) != 0;
     castleWQ = (info->castleMask & 2) != 0;
@@ -1055,42 +1070,42 @@ void Board::revertLastMove()
     BitBoardEnum movedPiece = static_cast<BitBoardEnum>(info->movedPiece);
     BitBoardEnum capturedPiece = static_cast<BitBoardEnum>(info->capturedPiece);
 
-    // The accumulator from before the move is still on the stack, so the
-    // piece changes below only have to restore the board itself.
+    // The accumulator from before the move is still on the stack and the
+    // hash keys are restored from history below, so the piece changes only
+    // have to restore the board itself.
     nnue.undoMove();
-    nnue.setIgnoreUpdates(true);
     
 
     if (info->move.getMoveType() == CASTLING) {
         if (sideToMove == White) {
             if (info->move.to() == 2) {
-                removePiece(3, White);
-                addPiece(0, R, White);
+                takePieceOnly(3, White);
+                putPieceOnly(0, R, White);
             }
             else {
-                removePiece(5, White);
-                addPiece(7, R, White);
+                takePieceOnly(5, White);
+                putPieceOnly(7, R, White);
             }
         }
         else {
             if (info->move.to() == 58) {
-                removePiece(59, Black);
-                addPiece(56, r, Black);
+                takePieceOnly(59, Black);
+                putPieceOnly(56, r, Black);
             }
             else {
-                removePiece(61, Black);
-                addPiece(63, r, Black);
+                takePieceOnly(61, Black);
+                putPieceOnly(63, r, Black);
             }
         }
     }
 
     if (info->move.getMoveType() == PROMOTION) {
-        removePiece(info->move.to(), sideToMove);
-        addPiece(info->move.from(), static_cast<BitBoardEnum>(P + sideToMove), sideToMove);
+        takePieceOnly(info->move.to(), sideToMove);
+        putPieceOnly(info->move.from(), static_cast<BitBoardEnum>(P + sideToMove), sideToMove);
     }
     else {
-        removePiece(info->move.to(), sideToMove);
-        addPiece(info->move.from(), movedPiece, sideToMove);
+        takePieceOnly(info->move.to(), sideToMove);
+        putPieceOnly(info->move.from(), movedPiece, sideToMove);
     }
 
     if (info->move.getMoveType() == EN_PASSANT) {
@@ -1098,15 +1113,13 @@ void Board::revertLastMove()
         if (sideToMove == White) {
             enpassantModifier = 8;
         }
-        addPiece(info->move.to() - enpassantModifier, static_cast<BitBoardEnum>(P + getOtherSide()), getOtherSide());
+        putPieceOnly(info->move.to() - enpassantModifier, static_cast<BitBoardEnum>(P + getOtherSide()), getOtherSide());
 
     }
 
     if (capturedPiece != All) {     
-        addPiece(info->move.to(), capturedPiece, getOtherSide());
+        putPieceOnly(info->move.to(), capturedPiece, getOtherSide());
     }
-
-    nnue.setIgnoreUpdates(false);
 
     HashKeys* haskKeys = &keyHistory[historyPly];
 
@@ -1129,6 +1142,8 @@ void Board::makeNullMove() {
     histMove->pins = pins;
     histMove->snipers = snipers;
     histMove->threats = threats;
+    histMove->pinsValid = pinsValid;
+    histMove->threatsValid = threatsValid;
     
     HashKeys* hashKeys = &keyHistory[historyPly];
     hashKeys->hashKey = hashKey;
@@ -1147,8 +1162,11 @@ void Board::makeNullMove() {
 
     historyPly++;
     changeSideToMove();
-    calculateCheckersSnipersPins();
-    calculateThreats();
+    // Pins and threats are worked out when first asked for, many positions
+    // are left before that.
+    calculateCheckers();
+    pinsValid = false;
+    threatsValid = false;
 }
 
 void Board::revertNullMove() {
@@ -1167,6 +1185,8 @@ void Board::revertNullMove() {
     snipers = info->snipers;
     pins = info->pins;
     threats = info->threats;
+    pinsValid = info->pinsValid;
+    threatsValid = info->threatsValid;
 
     HashKeys* haskKeys = &keyHistory[historyPly];
 
@@ -1179,6 +1199,7 @@ void Board::revertNullMove() {
 }
 
 void Board::calculateThreats(){
+    threatsValid = true;
     threats = 0; 
     BitBoardEnum attacker = getOtherSide();
     BitBoard queenRooks = bitBoardArray[Q+attacker] | bitBoardArray[R+attacker];

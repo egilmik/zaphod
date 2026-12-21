@@ -47,28 +47,29 @@ int64_t NNUEQ::VectorizedSCReLU_AVX2(const int16_t* __restrict stmAcc,const int1
     const __m256i V_ZERO = _mm256_setzero_si256();
     const __m256i V_QA = _mm256_set1_epi16(static_cast<int16_t>(QA));
 
-    __m256i sum = _mm256_setzero_si256();
+    // Independent partial sums, so the additions do not form one long
+    // dependency chain. Integer addition is associative, the total is the
+    // same.
+    __m256i sumStm0 = _mm256_setzero_si256();
+    __m256i sumStm1 = _mm256_setzero_si256();
+    __m256i sumNstm0 = _mm256_setzero_si256();
+    __m256i sumNstm1 = _mm256_setzero_si256();
 
+    auto activate = [&](const int16_t* acc, const int16_t* w, int i) {
+        __m256i values = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc + i));
+        __m256i weights = _mm256_load_si256(reinterpret_cast<const __m256i*>(w + i));
+        __m256i clamped = _mm256_min_epi16(V_QA, _mm256_max_epi16(values, V_ZERO));
+        return _mm256_madd_epi16(clamped, _mm256_mullo_epi16(clamped, weights));
+    };
 
-    for (int i = 0; i < H; i += 16) {
-        // load
-        __m256i stmAccValues = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(stmAcc + i));
-        __m256i nstmAccValues = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(nstmAcc + i));
-        __m256i stmWeights = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(wStm + i));
-        __m256i nstmWeights = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(wNstm + i));
-
-        //Clamp
-        __m256i stmAccClamped = _mm256_min_epi16(V_QA, _mm256_max_epi16(stmAccValues, V_ZERO));
-        __m256i nstmAccClamped = _mm256_min_epi16(V_QA, _mm256_max_epi16(nstmAccValues, V_ZERO));
-
-        // SCreLU
-        __m256i stmActivated = _mm256_madd_epi16(stmAccClamped, _mm256_mullo_epi16(stmAccClamped, stmWeights));
-        __m256i nstmActivated = _mm256_madd_epi16(nstmAccClamped, _mm256_mullo_epi16(nstmAccClamped, nstmWeights));
-
-        sum = _mm256_add_epi32(sum, stmActivated);
-        sum = _mm256_add_epi32(sum, nstmActivated);
-
+    for (int i = 0; i < H; i += 32) {
+        sumStm0 = _mm256_add_epi32(sumStm0, activate(stmAcc, wStm, i));
+        sumStm1 = _mm256_add_epi32(sumStm1, activate(stmAcc, wStm, i + 16));
+        sumNstm0 = _mm256_add_epi32(sumNstm0, activate(nstmAcc, wNstm, i));
+        sumNstm1 = _mm256_add_epi32(sumNstm1, activate(nstmAcc, wNstm, i + 16));
     }
+
+    __m256i sum = _mm256_add_epi32(_mm256_add_epi32(sumStm0, sumStm1), _mm256_add_epi32(sumNstm0, sumNstm1));
     return hsum_epi32_avx2(sum); // units: QB * QA^2
 }
 
@@ -82,7 +83,11 @@ int NNUEQ::forward(BitBoardEnum stm) {
         refresh(top);
     }
 
-    const AccumulatorEntry& entry = stack[top];
+    AccumulatorEntry& entry = stack[top];
+    const int side = (stm == White) ? 0 : 1;
+    if (entry.evalValid[side]) {
+        return entry.eval[side];
+    }
     const int16_t* a = (stm == White) ? entry.values[0] : entry.values[1];
     const int16_t* b = (stm == White) ? entry.values[1] : entry.values[0];
     const int16_t* w0 = net->l1w.data();        // first H  = stm
@@ -96,6 +101,9 @@ int NNUEQ::forward(BitBoardEnum stm) {
     // optional clamp to engine range
     if (out > 30000) out = 30000;
     if (out < -30000) out = -30000;
+
+    entry.eval[side] = (int)out;
+    entry.evalValid[side] = true;
     return (int)out;
 }
 
@@ -168,41 +176,6 @@ void NNUEQ::refresh(int index) {
     }
 }
 
-void NNUEQ::record(bool add, int featureWhite, int featureBlack) {
-    Delta& d = deltas[top];
-
-    // An add and a remove of the same feature cancel out, as when a piece
-    // is put on a square and taken off it again within one move (promotion).
-    if (add) {
-        for (int k = 0; k < d.nSub; ++k) {
-            if (d.sub[k][0] == featureWhite) {
-                d.sub[k][0] = d.sub[d.nSub - 1][0];
-                d.sub[k][1] = d.sub[d.nSub - 1][1];
-                --d.nSub;
-                return;
-            }
-        }
-        assert(d.nAdd < MAX_DELTAS);
-        d.add[d.nAdd][0] = (uint16_t)featureWhite;
-        d.add[d.nAdd][1] = (uint16_t)featureBlack;
-        ++d.nAdd;
-    }
-    else {
-        for (int k = 0; k < d.nAdd; ++k) {
-            if (d.add[k][0] == featureWhite) {
-                d.add[k][0] = d.add[d.nAdd - 1][0];
-                d.add[k][1] = d.add[d.nAdd - 1][1];
-                --d.nAdd;
-                return;
-            }
-        }
-        assert(d.nSub < MAX_DELTAS);
-        d.sub[d.nSub][0] = (uint16_t)featureWhite;
-        d.sub[d.nSub][1] = (uint16_t)featureBlack;
-        ++d.nSub;
-    }
-}
-
 void NNUEQ::applyDirect(bool add, int featureWhite, int featureBlack) {
     if (!stack[top].computed) {
         refresh(top);
@@ -211,6 +184,8 @@ void NNUEQ::applyDirect(bool add, int featureWhite, int featureBlack) {
     const int16_t* weightB = net->l0w.data() + featureBlack * H;
     int16_t* accW = stack[top].values[0];
     int16_t* accB = stack[top].values[1];
+    stack[top].evalValid[0] = false;
+    stack[top].evalValid[1] = false;
 
     for (int i = 0; i < H; ++i) {
         int w = add ? std::clamp(accW[i] + weightW[i], -32768, 32767) : std::clamp(accW[i] - weightW[i], -32768, 32767);
@@ -220,41 +195,12 @@ void NNUEQ::applyDirect(bool add, int featureWhite, int featureBlack) {
     }
 }
 
-void NNUEQ::removePiece(BitBoardEnum piece, int sq) {
-    if (!isInitialized || ignoring) {
-        return;
-    }
-    int plane = plane_index_from_piece(piece);
-    int featureWhite = encodeFeature(plane, sq, White);
-    int featureBlack = encodeFeature(plane, sq, Black);
-    if (recording) {
-        record(false, featureWhite, featureBlack);
-    }
-    else {
-        applyDirect(false, featureWhite, featureBlack);
-    }
-}
-
-void NNUEQ::addPiece(BitBoardEnum piece, int sq) {
-    if (!isInitialized || ignoring) {
-        return;
-    }
-    int plane = plane_index_from_piece(piece);
-    int featureWhite = encodeFeature(plane, sq, White);
-    int featureBlack = encodeFeature(plane, sq, Black);
-    if (recording) {
-        record(true, featureWhite, featureBlack);
-    }
-    else {
-        applyDirect(true, featureWhite, featureBlack);
-    }
-}
-
 void NNUEQ::clear() {
     top = 0;
     recording = false;
-    ignoring = false;
     stack[0].computed = true;
+    stack[0].evalValid[0] = false;
+    stack[0].evalValid[1] = false;
 
     if (!isInitialized) {
         return;
@@ -321,3 +267,19 @@ bool NNUEQ::load(const std::string& path) {
     return true;
 }
 
+
+// The table in nnueq.h has to match the functions it stands in for.
+static const bool featureTableMatches = [] {
+    for (int piece = 0; piece < 15; ++piece) {
+        int plane = NNUEQ::plane_index_from_piece(BitBoardEnum(piece));
+        if (plane < 0) continue;
+        for (int sq = 0; sq < 64; ++sq) {
+            if (NNUEQ::featureIndex(BitBoardEnum(piece), sq, 0) != NNUEQ::encodeFeature(plane, sq, White) ||
+                NNUEQ::featureIndex(BitBoardEnum(piece), sq, 1) != NNUEQ::encodeFeature(plane, sq, Black)) {
+                std::cerr << "NNUE feature table mismatch" << std::endl;
+                std::abort();
+            }
+        }
+    }
+    return true;
+}();

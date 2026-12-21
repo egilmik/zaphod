@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <vector>
 #include <memory>
+#include <cassert>
 
 #include "bitboard.h"
 
@@ -25,6 +26,27 @@ namespace NNUE{
         alignas(32) std::array<int16_t, H*2>  l1w;
         int16_t l1b;
     };
+
+    // Feature index of a piece on a square, from white's and from black's
+    // point of view. Same as encodeFeature(plane_index_from_piece(piece)).
+    struct FeatureTable {
+        uint16_t index[15][64][2] = {};
+        constexpr FeatureTable() {
+            // BitBoardEnum to plane: R,N,B,Q,K,P -> 3,1,2,4,5,0, black +6.
+            constexpr int planeOfType[7] = { -1, 3, 1, 2, 4, 5, 0 };
+            for (int piece = 0; piece < 15; ++piece) {
+                if (piece == White || piece == Black || piece == All) continue;
+                const bool black = piece > Black;
+                const int plane = planeOfType[black ? piece - Black : piece] + (black ? 6 : 0);
+                const int planeFlipped = plane < 6 ? plane + 6 : plane - 6;
+                for (int sq = 0; sq < 64; ++sq) {
+                    index[piece][sq][0] = static_cast<uint16_t>(plane * 64 + sq);
+                    index[piece][sq][1] = static_cast<uint16_t>(planeFlipped * 64 + (sq ^ 56));
+                }
+            }
+        }
+    };
+    inline constexpr FeatureTable featureTable{};
 }
 
 using namespace NNUE;
@@ -51,8 +73,18 @@ public:
     // right away (used to set up a position). Between beginMove() and
     // endMove() it is recorded, and only applied once the position is
     // evaluated.
-    void addPiece(BitBoardEnum piece, int sq);
-    void removePiece(BitBoardEnum piece, int sq);
+    void addPiece(BitBoardEnum piece, int sq) {
+        if (!isInitialized) return;
+        const uint16_t* f = featureTable.index[piece][sq];
+        if (recording) record(true, f[0], f[1]);
+        else applyDirect(true, f[0], f[1]);
+    }
+    void removePiece(BitBoardEnum piece, int sq) {
+        if (!isInitialized) return;
+        const uint16_t* f = featureTable.index[piece][sq];
+        if (recording) record(false, f[0], f[1]);
+        else applyDirect(false, f[0], f[1]);
+    }
 
     // A new accumulator on top of the stack, for the move about to be made.
     void beginMove() {
@@ -61,21 +93,24 @@ public:
         d.nAdd = 0;
         d.nSub = 0;
         stack[top].computed = false;
+        stack[top].evalValid[0] = false;
+        stack[top].evalValid[1] = false;
         recording = true;
     }
     void endMove() { recording = false; }
 
-    // Back to the accumulator before the last move. Piece changes made while
-    // unmaking that move must not reach the network, see setIgnoreUpdates.
+    // Back to the accumulator before the last move. Unmaking the move must
+    // not report its piece changes, the old accumulator is already there.
     void undoMove() { --top; }
-
-    void setIgnoreUpdates(bool ignore) { ignoring = ignore; }
 
     void clear();
 
     int64_t VectorizedSCReLU_AVX2(const int16_t* __restrict stmAcc, const int16_t* __restrict nstmAcc, const int16_t* __restrict wStm, const int16_t* __restrict wNstm);
 
     static int plane_index_from_piece(BitBoardEnum piece);
+    static int featureIndex(BitBoardEnum piece, int sq, int perspective) {
+        return featureTable.index[piece][sq][perspective];
+    }
     static int encodeFeature(int piece, int sq, BitBoardEnum color);
 
 
@@ -84,6 +119,9 @@ private:
         // [perspective][hidden], perspective 0 is white.
         int16_t values[2][H];
         bool computed;
+        // forward() of these values, per side to move.
+        bool evalValid[2];
+        int eval[2];
     };
 
     struct Delta {
@@ -94,7 +132,42 @@ private:
         uint16_t sub[MAX_DELTAS][2];
     };
 
-    void record(bool add, int featureWhite, int featureBlack);
+    void record(bool add, int featureWhite, int featureBlack) {
+        Delta& d = deltas[top];
+
+        // An add and a remove of the same feature cancel out, as when a piece
+        // is put on a square and taken off it again within one move (promotion).
+        if (add) {
+            for (int k = 0; k < d.nSub; ++k) {
+                if (d.sub[k][0] == featureWhite) {
+                    d.sub[k][0] = d.sub[d.nSub - 1][0];
+                    d.sub[k][1] = d.sub[d.nSub - 1][1];
+                    --d.nSub;
+                    return;
+                }
+            }
+            assert(d.nAdd < MAX_DELTAS);
+            d.add[d.nAdd][0] = (uint16_t)featureWhite;
+            d.add[d.nAdd][1] = (uint16_t)featureBlack;
+            ++d.nAdd;
+        }
+        else {
+            for (int k = 0; k < d.nAdd; ++k) {
+                if (d.add[k][0] == featureWhite) {
+                    d.add[k][0] = d.add[d.nAdd - 1][0];
+                    d.add[k][1] = d.add[d.nAdd - 1][1];
+                    --d.nAdd;
+                    return;
+                }
+            }
+            assert(d.nSub < MAX_DELTAS);
+            d.sub[d.nSub][0] = (uint16_t)featureWhite;
+            d.sub[d.nSub][1] = (uint16_t)featureBlack;
+            ++d.nSub;
+        }
+    }
+
+
     void applyDirect(bool add, int featureWhite, int featureBlack);
     void refresh(int index);
 
@@ -105,7 +178,6 @@ private:
     std::unique_ptr<Delta[]> deltas;
     int top = 0;
     bool recording = false;
-    bool ignoring = false;
     
     int16_t SCALE = 400;
     int16_t QA = 255;

@@ -4,7 +4,8 @@
 
 void TTable::put(uint64_t key, int score, int staticEval, int depth, Move move, TType type, bool pv) {
     auto packedKey = packKey(key);
-    auto& entries = table[index(key)];
+    const uint64_t bucketIndex = index(key);
+    auto& entries = table[bucketIndex];
     InternalEntry* entryPtr = nullptr;
     auto minAge = std::numeric_limits<int32_t>::max();
 
@@ -30,6 +31,8 @@ void TTable::put(uint64_t key, int score, int staticEval, int depth, Move move, 
     if(!(type == TType::EXACT || depth + 4 + pv*2 > tte.depth || packedKey != tte.shortKey || tableAge != tte.age())){
         return;
     }
+
+    markDirty(bucketIndex, &entries);
 
     tte.shortKey = packedKey;
     tte.move = move;

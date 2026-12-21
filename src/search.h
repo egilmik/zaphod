@@ -90,6 +90,16 @@ class Search {
         }
 
     private:
+        // Raw static evaluations by position. The evaluation only depends on
+        // the position, so this saves recomputing it for positions the
+        // search visits again (iterative deepening, re-searches) that the TT
+        // has no static eval for, which includes every qsearch node.
+        // An entry holds bits 16 to 63 of the key and the evaluation in the
+        // low 16 bits. The index is the low EVAL_CACHE_BITS (at least 16)
+        // bits of the key, so the whole key is compared.
+        static constexpr int EVAL_CACHE_BITS = 16;
+        static constexpr uint64_t EVAL_CACHE_SIZE = uint64_t(1) << EVAL_CACHE_BITS;
+        std::unique_ptr<uint64_t[]> evalCache{ new uint64_t[EVAL_CACHE_SIZE]() };
 
 	std::unique_ptr<MoveGenerator[]> moveGenStack { new MoveGenerator[MAXPLY +1]};
 
