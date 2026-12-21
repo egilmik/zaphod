@@ -9,6 +9,7 @@
 #include "bitboard.h"
 #include "move.h"
 #include "board.h"
+#include "largepages.h"
 
 
 using namespace zaphod::params;
@@ -200,7 +201,7 @@ private:
 			int16_t data[14][64][14][64] = {};
 	};
 
-	std::unique_ptr<ContTable> continuation = std::make_unique<ContTable>();
+	LargePages::Ptr<ContTable> continuation = LargePages::make<ContTable>();
 
 
     // Corrections
@@ -217,8 +218,8 @@ private:
         CorrectionEntry majorPieceCorrection[2][CORRECTION_SIZE] = {};
     };
 
-    std::unique_ptr<CorrectionHistory> corrHist = std::make_unique<CorrectionHistory>();
-    std::unique_ptr<ContTable> contCorrectionHistory = std::make_unique<ContTable>();
+    LargePages::Ptr<CorrectionHistory> corrHist = LargePages::make<CorrectionHistory>();
+    LargePages::Ptr<ContTable> contCorrectionHistory = LargePages::make<ContTable>();
 
 };
 

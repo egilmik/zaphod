@@ -205,7 +205,7 @@ Move MoveGenerator::next() {
             
             //Return good noisy
             if (noisyIdx < noisyCount) {
-                pickBest(noisyMoves, noisyIdx, noisyCount);
+                pickBestNoisy();
                 if (noisyMoves[noisyIdx].score > 0) {
                     lastHasSee = noisyMoves[noisyIdx].hasSee;
                     lastSee = noisyMoves[noisyIdx].see;
@@ -254,7 +254,7 @@ Move MoveGenerator::next() {
             //Return bad noisy
             // if no more moves left, next stage
             if (noisyIdx < noisyCount) {
-                pickBest(noisyMoves, noisyIdx, noisyCount);
+                pickBestNoisy();
                 lastHasSee = noisyMoves[noisyIdx].hasSee;
                 lastSee = noisyMoves[noisyIdx].see;
                 return noisyMoves[noisyIdx++].move;
@@ -266,6 +266,28 @@ Move MoveGenerator::next() {
 
     };
 
+}
+
+// Moves noisyMoves[noisyIdx] to the best remaining noisy move. Scores of
+// captures start out as an upper bound (see sortNoisyMoves()); the SEE is
+// only worked out for a move that would otherwise be picked. Once the best
+// key belongs to an exact score, no other move can beat it, so the pick is
+// the same as with every score exact.
+void MoveGenerator::pickBestNoisy() {
+    for (;;) {
+        pickBest(noisyMoves, noisyIdx, noisyCount);
+        ScoredMove& best = noisyMoves[noisyIdx];
+        if (best.exact) {
+            return;
+        }
+        const Move move = best.move;
+        const int seeValue = See::see(*board, move.from(), move.to(), board->getSideToMove());
+        best.score += seeValue - See::pieceMaterialScoreArray[board->getPieceOnSquare(move.to())];
+        best.see = seeValue;
+        best.hasSee = true;
+        best.exact = true;
+        best.key = orderKey(best);
+    }
 }
 
 void MoveGenerator::sortNoisyMoves() {
@@ -287,10 +309,11 @@ void MoveGenerator::sortNoisyMoves() {
         //TODO - This does not handle En passant properly. En passant get 0 score
         if (board->getPieceOnSquare(move.to()) != All) {
             score = history->capturedPieceScore(board->getPieceOnSquare(move.from()), move.to(), board->getPieceOnSquare(move.to()))/16;
-            const int seeValue = see(*board, move.from(), move.to(), board->getSideToMove());
-            noisyMoves[i].see = seeValue;
-            noisyMoves[i].hasSee = true;
-            score += seeValue;
+            // The SEE is added when the move is a candidate for being picked.
+            // It is never more than the value of the captured piece, which
+            // makes this an upper bound until then.
+            score += pieceMaterialScoreArray[board->getPieceOnSquare(move.to())];
+            noisyMoves[i].exact = false;
         }
 
         if (move.getMoveType() == PROMOTION && move.getPromotionType(White) == Q) {
@@ -300,6 +323,7 @@ void MoveGenerator::sortNoisyMoves() {
         if (prefetchTable) {
             prefetchTable->prefetch(board->estimateKeyAfter(move));
         }
+        noisyMoves[i].key = orderKey(noisyMoves[i]);
     }
 
     // Ordered lazily by next(), see pickBest().
@@ -324,7 +348,8 @@ void MoveGenerator::scoreQuietMoves() {
             quietMoves[i].score += history->contScore(contSlices, piece, quietMoves[i].move.to(), 1) * movegenContWeight2Ply() / 100;
             quietMoves[i].score += history->contScore(contSlices, piece, quietMoves[i].move.to(), 2) * movegenContWeight4Ply() / 100;
             quietMoves[i].score += history->contScore(contSlices, piece, quietMoves[i].move.to(), 3) * movegenContWeight6Ply() / 100;
-        }	       
+        }
+        quietMoves[i].key = orderKey(quietMoves[i]);
     }
 
     // Ordered lazily by next(), see pickBest().

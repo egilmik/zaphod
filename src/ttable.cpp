@@ -33,6 +33,7 @@ void TTable::put(uint64_t key, int score, int staticEval, int depth, Move move, 
     }
 
     markDirty(bucketIndex, &entries);
+    setOccupied(bucketIndex);
 
     tte.shortKey = packedKey;
     tte.move = move;

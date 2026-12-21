@@ -24,7 +24,12 @@ struct ScoredMove {
     Move move;
     // Static exchange evaluation of a capture, valid when hasSee is set.
     bool hasSee = false;
+    // False while score (and key) are only an upper bound, see
+    // MoveGenerator::pickBestNoisy().
+    bool exact = true;
     int see = 0;
+    // Sort key, see MoveGenerator::orderKey().
+    int64_t key = 0;
 };
 
 class MoveGenerator {
@@ -74,8 +79,8 @@ class MoveGenerator {
         bool isMoveLegal(Move move);
         bool isMoveLegalSliders(Move move, bool isCapture, BitBoard moves, BitBoard pieceBoard, BitBoard enemyBoard, BitBoard emptySquares);
 
-	    inline void addNoisy(Move m){ noisyMoves[noisyCount++] = { 0, m, false, 0}; }
-	    inline void addQuiet(Move m){ quietMoves[quietCount++] = { 0, m, false, 0}; }
+	    inline void addNoisy(Move m){ noisyMoves[noisyCount++] = { 0, m, false, true, 0, 0}; }
+	    inline void addQuiet(Move m){ quietMoves[quietCount++] = { 0, m, false, true, 0, 0}; }
 
         void generatePawnNoisy();
         void generatePawnQuiet();
@@ -94,16 +99,18 @@ class MoveGenerator {
         // lowest move value. That is a total order, so picking the best of
         // the remaining moves on demand gives the same sequence as sorting
         // the list up front, without sorting what a cutoff never reaches.
+        // Higher score first, then the lower move value: one signed 64 bit
+        // key orders both.
+        static inline int64_t orderKey(const ScoredMove& m) {
+            return (static_cast<int64_t>(m.score) << 32) | static_cast<int64_t>(0xFFFFFFFFu - m.move.value);
+        }
+
+        // Expects key to be set for every move from `from` on.
         static inline void pickBest(ScoredMove* moves, int from, int count) {
-            // Higher score first, then the lower move value: one signed
-            // 64 bit key orders both.
-            auto key = [](const ScoredMove& m) {
-                return (static_cast<int64_t>(m.score) << 32) | static_cast<int64_t>(0xFFFFFFFFu - m.move.value);
-            };
             int best = from;
-            int64_t bestKey = key(moves[from]);
+            int64_t bestKey = moves[from].key;
             for (int i = from + 1; i < count; i++) {
-                const int64_t k = key(moves[i]);
+                const int64_t k = moves[i].key;
                 best = k > bestKey ? i : best;
                 bestKey = k > bestKey ? k : bestKey;
             }
@@ -113,6 +120,7 @@ class MoveGenerator {
         }
 
         void sortNoisyMoves();
+        void pickBestNoisy();
         void scoreQuietMoves();
 
         Board* board;

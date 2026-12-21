@@ -9,6 +9,7 @@
 #include "ttable.h"
 #include "nnueq.h"
 #include "history.h"
+#include "largepages.h"
 
 struct Score {
     int depth = 0;
@@ -99,9 +100,9 @@ class Search {
         // bits of the key, so the whole key is compared.
         static constexpr int EVAL_CACHE_BITS = 16;
         static constexpr uint64_t EVAL_CACHE_SIZE = uint64_t(1) << EVAL_CACHE_BITS;
-        std::unique_ptr<uint64_t[]> evalCache{ new uint64_t[EVAL_CACHE_SIZE]() };
+        LargePages::ArrayPtr<uint64_t> evalCache = LargePages::makeArray<uint64_t>(EVAL_CACHE_SIZE);
 
-	std::unique_ptr<MoveGenerator[]> moveGenStack { new MoveGenerator[MAXPLY +1]};
+	LargePages::ArrayPtr<MoveGenerator> moveGenStack = LargePages::makeArray<MoveGenerator>(MAXPLY + 1);
 
         Score bestMoveIteration;        
         TTable tt = TTable(256);

@@ -73,12 +73,27 @@ public:
         dirty.shrink_to_fit();
         dirty.reserve(std::min<uint64_t>(maxDirty, 1 << 16));
         dirtyOverflow = true;
+        occupancyWords = ((nrOfBuckets >> OCCUPANCY_SHIFT) + 64) / 64;
+        occupancy.reset(new uint64_t[occupancyWords]());
         clear();
     }
 
     void prefetch(uint64_t key) const noexcept {
+        const uint64_t i = index(key);
+        // Nothing to fetch from a bucket that has never been written.
+        if (!isOccupied(i)) return;
 #if defined(__GNUC__) || defined(__clang__)
-        __builtin_prefetch(&table[index(key)]);
+        __builtin_prefetch(&table[i]);
+#else
+        _mm_prefetch(reinterpret_cast<const char*>(&table[i]), _MM_HINT_T0);
+#endif
+    }
+
+    // For a position that will be stored: fetch its bucket whether or not
+    // it has been written.
+    void prefetchForStore(uint64_t key) const noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+        __builtin_prefetch(&table[index(key)], 1);
 #else
         _mm_prefetch(reinterpret_cast<const char*>(&table[index(key)]), _MM_HINT_T0);
 #endif
@@ -90,12 +105,14 @@ public:
     void clear() noexcept {
         if (dirtyOverflow) {
             clearAll();
+            std::memset(occupancy.get(), 0, occupancyWords * sizeof(uint64_t));
         }
         else {
             // Only the buckets written since the last clear can hold
             // anything, the rest are still zero.
             for (uint64_t i : dirty) {
                 table[i] = Bucket{};
+                occupancy[(i >> OCCUPANCY_SHIFT) / 64] = 0;
             }
         }
         dirty.clear();
@@ -105,8 +122,18 @@ public:
 
     TTEntry probe(uint64_t key) const noexcept {
         auto packedKey = packKey(key);
-        const Bucket& entries = table[index(key)];
+        const uint64_t i = index(key);
         TTEntry entry{};
+
+        // A bucket that has never been written is all zero and holds no
+        // entry. The occupancy bits are small enough to stay in cache, the
+        // table is not, so this saves a trip to memory for most probes of
+        // positions that were never stored.
+        if (!isOccupied(i)) {
+            return entry;
+        }
+
+        const Bucket& entries = table[i];
 
         for (const auto internal : entries.entries) {
             if (internal.shortKey == packedKey) {
@@ -161,6 +188,20 @@ private:
         }
         std::memset(base, 0, std::min(bytes, chunk));
         for (auto& w : workers) w.join();
+    }
+
+    // One bit per group of 1 << OCCUPANCY_SHIFT buckets, set once any
+    // bucket in the group is written. Cleared together with the table.
+    static constexpr int OCCUPANCY_SHIFT = 3;
+
+    bool isOccupied(uint64_t bucketIndex) const noexcept {
+        const uint64_t group = bucketIndex >> OCCUPANCY_SHIFT;
+        return (occupancy[group / 64] >> (group % 64)) & 1;
+    }
+
+    void setOccupied(uint64_t bucketIndex) noexcept {
+        const uint64_t group = bucketIndex >> OCCUPANCY_SHIFT;
+        occupancy[group / 64] |= uint64_t(1) << (group % 64);
     }
 
     // Called before a bucket is written. Remembers buckets going from all
@@ -259,6 +300,8 @@ private:
     std::unique_ptr<Bucket[], BucketDeleter> table;
     uint64_t nrOfBuckets = 0;
     std::vector<uint64_t> dirty;
+    std::unique_ptr<uint64_t[]> occupancy;
+    uint64_t occupancyWords = 0;
     uint64_t maxDirty = 0;
     bool dirtyOverflow = true;
     uint32_t tableAge = 0;

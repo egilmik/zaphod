@@ -3,6 +3,7 @@
 #include "movegenerator.h"
 #include "search.h"
 #include "uci.h"
+#include "largepages.h"
 #include <chrono>
 
 int main(int argc, char* argv[]) {
@@ -16,11 +17,12 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    UCI uci;
+    // The engine state holds large tables that are read at random, keep it
+    // on large pages too.
+    auto uci = LargePages::make<UCI>();
     if (!networkPath.empty()) {
-        uci.setNetworkPath(networkPath);
+        uci->setNetworkPath(networkPath);
     }
 
-    
-    uci.loop();
+    uci->loop();
 }

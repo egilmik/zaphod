@@ -5,6 +5,7 @@
 #include <random>
 #include <cstdlib>
 #include <cassert>
+#include "largepages.h"
 
 void Board::initSqBetween(){
 
@@ -268,8 +269,11 @@ Board::Board(){
 
     zobrist.initKeys();
     initMagicMasks();
-    magicMovesRook = new std::array<std::array<BitBoard, 4096>, 64>();
-    magicMovesBishop = new std::array<std::array<BitBoard, 4096>, 64>();
+    // Owned by the board for its whole life, like before. Large pages, the
+    // lookups land all over these 2 MiB tables.
+    using MagicTable = std::array<std::array<BitBoard, 4096>, 64>;
+    magicMovesRook = new (LargePages::allocate(sizeof(MagicTable))) MagicTable();
+    magicMovesBishop = new (LargePages::allocate(sizeof(MagicTable))) MagicTable();
     initMagics(true, magicMovesRook, rookMask, magicNumberRook, magicNumberShiftsRook);
     initMagics(false, magicMovesBishop, bishopMask, magicNumberBishop, magicNumberShiftsBishop);
     initSqBetween();
@@ -355,7 +359,9 @@ bool Board::hasPositionRepeated() {
     int moves = std::min(halfMoveClock, historyPly);
     int moveCounter = 0;
 
-    for (int i = historyPly-1; i >= 0; i--) {
+    // Every move and null move flips the side to move, and the side to move
+    // is part of the key, so only every second earlier position can match.
+    for (int i = historyPly-2; i >= 0; i -= 2) {
 
          
         if (keyHistory[i].hashKey == hashKey) {

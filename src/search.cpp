@@ -220,6 +220,8 @@ int Search::negamax(Board& board, int depth, int alpha, int beta, int ply, bool 
 
     if (depth <= 0) return qsearch(board, alpha, beta, 1, ply, pvNode);
     
+    // Most nodes that get this far store their result at the end.
+    tt.prefetchForStore(key);
     auto tte = tt.probe(key);    
     if (tte.type != TType::NO_TYPE) tte.score = scoreFromTT(tte.score, ply);
 

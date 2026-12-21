@@ -14,6 +14,7 @@
 #include <cassert>
 
 #include "bitboard.h"
+#include "largepages.h"
 
 namespace NNUE{
     constexpr int IN = 768;
@@ -61,9 +62,9 @@ public:
     // after an add and a remove of the same feature cancel out.
     static constexpr int MAX_DELTAS = 4;
 
-    NNUEQ() : net(std::make_unique<Network>()),
-              stack(std::make_unique<AccumulatorEntry[]>(MAX_STACK)),
-              deltas(std::make_unique<Delta[]>(MAX_STACK)) {}
+    NNUEQ() : net(LargePages::make<Network>()),
+              stack(LargePages::makeArray<AccumulatorEntry>(MAX_STACK)),
+              deltas(LargePages::makeArray<Delta>(MAX_STACK)) {}
 
     bool load(const std::string& path);
     bool loadEmbedded();
@@ -173,9 +174,9 @@ private:
 
     // Set to true when network is loaded.
     bool isInitialized = false;
-    std::unique_ptr<Network> net;
-    std::unique_ptr<AccumulatorEntry[]> stack;
-    std::unique_ptr<Delta[]> deltas;
+    LargePages::Ptr<Network> net;
+    LargePages::ArrayPtr<AccumulatorEntry> stack;
+    LargePages::ArrayPtr<Delta> deltas;
     int top = 0;
     bool recording = false;
     
