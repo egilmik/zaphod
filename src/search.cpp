@@ -383,8 +383,8 @@ int Search::negamax(Board& board, int depth, int alpha, int beta, int ply, bool 
     int moveCounter = 0;
     Move move;
     while ((move = moveGen.next())) {
-        // Start fetching the child's TT entry as early as possible.
-        tt.prefetch(board.estimateKeyAfter(move));
+        // Start fetching what the child looks up first as early as possible.
+        prefetchChild(board, move);
 
         bool isPromo = move.getMoveType() == PROMOTION;
         bool isCapture = board.getPieceOnSquare(move.to()) != All;
@@ -752,8 +752,8 @@ int Search::qsearch(Board &board, int alpha, int beta,int depth, int ply, bool p
     int moveCounter = 0;
     Move move;
     while((move = moveGen.next())){
-        // Start fetching the child's TT entry as early as possible.
-        tt.prefetch(board.estimateKeyAfter(move));
+        // Start fetching what the child looks up first as early as possible.
+        prefetchChild(board, move);
         /*
         if (board.getPieceOnSquare(move.to()) != All) {
             int seeScore = see(board, move.from(), move.to(), board.getSideToMove());
@@ -811,6 +811,13 @@ int Search::drawScore() {
     return 2 - (evaluatedNodes % 4);
 }
 
+
+void Search::prefetchChild(Board& board, Move move) {
+    const HashKeys keys = board.estimateKeysAfter(move);
+    tt.prefetch(keys.hashKey);
+    history.prefetchCorrection(board.getOtherSide(), keys);
+    __builtin_prefetch(&evalCache[keys.hashKey & (EVAL_CACHE_SIZE - 1)]);
+}
 
 int Search::evaluate(Board &board)
 {

@@ -298,6 +298,29 @@ class Board {
             if (enPassantSq != noSq) key ^= zobrist.enPassantKeys[enPassantSq];
             return key;
         }
+        // All the keys after move, as close as estimateKeyAfter(). For
+        // prefetching what the child position will look up.
+        HashKeys estimateKeysAfter(Move move) const {
+            const int from = move.from();
+            const int to = move.to();
+            const BitBoardEnum piece = mailBoxBoard[from];
+            const BitBoardEnum captured = mailBoxBoard[to];
+            HashKeys keys{ estimateKeyAfter(move), pawnHashKey, { nonPawnKey[0], nonPawnKey[1] }, minorPieceKey, majorPieceKey };
+            auto toggle = [&keys](BitBoardEnum pc, uint64_t key) {
+                const bool black = pc > Black;
+                const BitBoardEnum type = black ? BitBoardEnum(pc - Black) : pc;
+                if (type == P) {
+                    keys.pawnHash ^= key;
+                    return;
+                }
+                keys.nonPawnKey[black] ^= key;
+                if (type == N || type == B || type == K) keys.minorPieceKey ^= key;
+                if (type == R || type == Q || type == K) keys.majorPieceKey ^= key;
+            };
+            toggle(piece, zobrist.pieceKeys[piece][from] ^ zobrist.pieceKeys[piece][to]);
+            if (captured != All) toggle(captured, zobrist.pieceKeys[captured][to]);
+            return keys;
+        }
         uint64_t getPawnHashKey() { return pawnHashKey; }
         uint64_t getNonPawnHashKeyWhite() { return nonPawnKey[0]; }
         uint64_t getNonPawnHashKeyBlack() { return nonPawnKey[1]; }

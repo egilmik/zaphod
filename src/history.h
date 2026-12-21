@@ -25,10 +25,14 @@ public:
 	using ContSlice = int16_t[14][64];
 
     struct CorrectionEntry {
-        int32_t value = 0;
+        // With |bonus| <= CORRECTION_BONUS_MAX (256) an update keeps |value|
+        // within CORRECTION_LIMIT (1024), so 16 bits hold it exactly.
+        int16_t value = 0;
 
         inline void update(int32_t bonus) {
-            value += bonus - value * std::abs(bonus) / CORRECTION_LIMIT;
+            int32_t v = value;
+            v += bonus - v * std::abs(bonus) / CORRECTION_LIMIT;
+            value = static_cast<int16_t>(v);
         }
 
         [[nodiscard]] inline operator int32_t() const {
@@ -172,6 +176,16 @@ public:
     }
 
     // diff = bestScore - rawStaticEval, in centipawns
+    // Starts loading the entries correction(stm, keys) will read.
+    void prefetchCorrection(BitBoardEnum stm, const HashKeys& keys) const {
+        const int side = (stm == Black);
+        __builtin_prefetch(&corrHist->pawnCorrection[side][corrIndex(keys.pawnHash)]);
+        __builtin_prefetch(&corrHist->nonPawnCorrection[0][side][corrIndex(keys.nonPawnKey[0])]);
+        __builtin_prefetch(&corrHist->nonPawnCorrection[1][side][corrIndex(keys.nonPawnKey[1])]);
+        __builtin_prefetch(&corrHist->minorPieceCorrection[side][corrIndex(keys.minorPieceKey)]);
+        __builtin_prefetch(&corrHist->majorPieceCorrection[side][corrIndex(keys.majorPieceKey)]);
+    }
+
     inline void updateCorrection(BitBoardEnum stm, HashKeys keys, int diff, int depth) {
         int side = (stm == Black);
 

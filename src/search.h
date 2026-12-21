@@ -56,6 +56,7 @@ class Search {
         int evaluate(Board &board);
 
         bool isSearchStopped();
+        void prefetchChild(Board& board, Move move);
         bool isSearchStoppedSoft();
 
         int drawScore();

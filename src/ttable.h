@@ -83,7 +83,7 @@ public:
         // Nothing to fetch from a bucket that has never been written.
         if (!isOccupied(i)) return;
 #if defined(__GNUC__) || defined(__clang__)
-        __builtin_prefetch(&table[i]);
+        __builtin_prefetch(&table[i], 0, 0);
 #else
         _mm_prefetch(reinterpret_cast<const char*>(&table[i]), _MM_HINT_T0);
 #endif
