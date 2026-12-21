@@ -20,17 +20,20 @@ enum Stage {
 };
 
 struct ScoredMove {
-    int score = 0;
+    // Sort key: the score in the high 32 bits, see MoveGenerator::makeKey().
+    int64_t key = 0;
     Move move;
-    // Static exchange evaluation of a capture, valid when hasSee is set.
+    // Static exchange evaluation of a capture, valid when hasSee is set. It
+    // lies between minus the capturing and the captured piece's value.
+    int16_t see = 0;
     bool hasSee = false;
-    // False while score (and key) are only an upper bound, see
+    // False while the score is only an upper bound, see
     // MoveGenerator::pickBestNoisy().
     bool exact = true;
-    int see = 0;
-    // Sort key, see MoveGenerator::orderKey().
-    int64_t key = 0;
+
+    int score() const { return static_cast<int>(key >> 32); }
 };
+static_assert(sizeof(ScoredMove) == 16);
 
 class MoveGenerator {
 
@@ -87,8 +90,8 @@ class MoveGenerator {
         bool isMoveLegal(Move move);
         bool isMoveLegalSliders(Move move, bool isCapture, BitBoard moves, BitBoard pieceBoard, BitBoard enemyBoard, BitBoard emptySquares);
 
-	    inline void addNoisy(Move m){ noisyMoves[noisyCount++] = { 0, m, false, true, 0, 0}; }
-	    inline void addQuiet(Move m){ quietMoves[quietCount++] = { 0, m, false, true, 0, 0}; }
+	    inline void addNoisy(Move m){ noisyMoves[noisyCount++] = { 0, m, 0, false, true }; }
+	    inline void addQuiet(Move m){ quietMoves[quietCount++] = { 0, m, 0, false, true }; }
 
         void generatePawnNoisy();
         void generatePawnQuiet();
@@ -109,8 +112,8 @@ class MoveGenerator {
         // the list up front, without sorting what a cutoff never reaches.
         // Higher score first, then the lower move value: one signed 64 bit
         // key orders both.
-        static inline int64_t orderKey(const ScoredMove& m) {
-            return (static_cast<int64_t>(m.score) << 32) | static_cast<int64_t>(0xFFFFFFFFu - m.move.value);
+        static inline int64_t makeKey(int score, Move move) {
+            return (static_cast<int64_t>(score) << 32) | static_cast<int64_t>(0xFFFFFFFFu - move.value);
         }
 
         // Expects key to be set for every move from `from` on.

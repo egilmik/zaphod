@@ -209,7 +209,7 @@ Move MoveGenerator::next() {
             //Return good noisy
             if (noisyIdx < noisyCount) {
                 pickBestNoisy();
-                if (noisyMoves[noisyIdx].score > 0) {
+                if (noisyMoves[noisyIdx].score() > 0) {
                     lastHasSee = noisyMoves[noisyIdx].hasSee;
                     lastSee = noisyMoves[noisyIdx].see;
                     return noisyMoves[noisyIdx++].move;
@@ -285,11 +285,11 @@ void MoveGenerator::pickBestNoisy() {
         }
         const Move move = best.move;
         const int seeValue = See::see(*board, move.from(), move.to(), board->getSideToMove());
-        best.score += seeValue - See::pieceMaterialScoreArray[board->getPieceOnSquare(move.to())];
-        best.see = seeValue;
+        const int score = best.score() + seeValue - See::pieceMaterialScoreArray[board->getPieceOnSquare(move.to())];
+        best.see = static_cast<int16_t>(seeValue);
         best.hasSee = true;
         best.exact = true;
-        best.key = orderKey(best);
+        best.key = makeKey(score, move);
     }
 }
 
@@ -307,7 +307,7 @@ void MoveGenerator::sortNoisyMoves() {
         }
 
         const Move move = noisyMoves[i].move;
-        int& score = noisyMoves[i].score;
+        int score = noisyMoves[i].score();
         using namespace See;
         //TODO - This does not handle En passant properly. En passant get 0 score
         if (board->getPieceOnSquare(move.to()) != All) {
@@ -326,7 +326,7 @@ void MoveGenerator::sortNoisyMoves() {
         if (prefetchTable) {
             prefetchTable->prefetch(board->estimateKeyAfter(move));
         }
-        noisyMoves[i].key = orderKey(noisyMoves[i]);
+        noisyMoves[i].key = makeKey(score, move);
     }
 
     // Ordered lazily by next(), see pickBest().
@@ -362,15 +362,14 @@ void MoveGenerator::scoreQuietMoves() {
         const int fromAttacked = (threats >> from) & 1;
         const int toAttacked = (threats >> to) & 1;
 
-        int score = quietMoves[i].score;
+        int score = quietMoves[i].score();
         score += butterfly[from][to][fromAttacked][toAttacked];
         score += pieceTo[piece][to][fromAttacked][toAttacked];
         score += (*cont[0])[piece][to] * w0 / 100;
         score += (*cont[1])[piece][to] * w1 / 100;
         score += (*cont[2])[piece][to] * w2 / 100;
         score += (*cont[3])[piece][to] * w3 / 100;
-        quietMoves[i].score = score;
-        quietMoves[i].key = orderKey(quietMoves[i]);
+        quietMoves[i].key = makeKey(score, move);
     }
 
     // Ordered lazily by next(), see pickBest().

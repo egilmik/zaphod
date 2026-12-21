@@ -39,6 +39,49 @@ struct HashKeys {
     uint64_t majorPieceKey = 0;
 };
 
+// Rook attacks are the attacks along the rank plus those along the file,
+// each looked up by the occupancy of the six inner squares of its line, see
+// Board::rookAttacks(). The tables take 4.5 KiB, where a magic table for
+// rooks takes 800 KiB that compete for the cache with everything else.
+namespace RookLines {
+    struct Tables {
+        // [file][inner occupancy of the rank] -> attacked squares, first rank
+        uint8_t rank[8][64];
+        // [rank][fileIndex()] -> attacked squares on bit file 0
+        uint64_t file[8][64];
+    };
+    inline constexpr uint64_t FILE_INNER = 0x0001010101010100ULL;
+    // Multiplying the inner squares of bit file 0 by this gathers them,
+    // without collisions, into the top six bits.
+    inline constexpr uint64_t FILE_GATHER = 0x0004081020408000ULL;
+    constexpr int fileIndex(uint64_t fileOccupancy) {
+        return static_cast<int>((fileOccupancy * FILE_GATHER) >> 58);
+    }
+    inline constexpr Tables tables = [] {
+        Tables t{};
+        for (int idx = 0; idx < 64; idx++) {
+            const int occ = idx << 1;
+            for (int f = 0; f < 8; f++) {
+                int a = 0;
+                for (int x = f + 1; x < 8; x++) { a |= 1 << x; if (occ & (1 << x)) break; }
+                for (int x = f - 1; x >= 0; x--) { a |= 1 << x; if (occ & (1 << x)) break; }
+                t.rank[f][idx] = static_cast<uint8_t>(a);
+            }
+            uint64_t fileOcc = 0;
+            for (int k = 0; k < 6; k++) {
+                if (idx & (1 << k)) fileOcc |= uint64_t(1) << (8 * (k + 1));
+            }
+            for (int r = 0; r < 8; r++) {
+                uint64_t a = 0;
+                for (int y = r + 1; y < 8; y++) { a |= uint64_t(1) << (8 * y); if (fileOcc & (uint64_t(1) << (8 * y))) break; }
+                for (int y = r - 1; y >= 0; y--) { a |= uint64_t(1) << (8 * y); if (fileOcc & (uint64_t(1) << (8 * y))) break; }
+                t.file[r][fileIndex(fileOcc)] = a;
+            }
+        }
+        return t;
+    }();
+}
+
 class Board {
 
     public:
@@ -150,7 +193,7 @@ class Board {
 
 
         
-        // Fancy magic bitboards: each square owns a dense slice of a shared
+        // Fancy magic bitboards for bishops: each square owns a dense slice of a shared
         // table, sized for exactly the occupancies its mask allows.
         struct SliderMagic {
             BitBoard mask;
@@ -158,15 +201,16 @@ class Board {
             const BitBoard* attacks;
             uint32_t shift;
         };
-        inline static SliderMagic rookMagics[64]{};
         inline static SliderMagic bishopMagics[64]{};
 
-        std::array<BitBoard, 64> rookMask{};
         std::array<BitBoard, 64> bishopMask{};
 
         static BitBoard rookAttacks(int sq, BitBoard occupied) {
-            const SliderMagic& m = rookMagics[sq];
-            return m.attacks[((occupied & m.mask) * m.magic) >> m.shift];
+            const int r = sq >> 3;
+            const int f = sq & 7;
+            const BitBoard rankAttacks = BitBoard(RookLines::tables.rank[f][(occupied >> (8 * r + 1)) & 63]) << (8 * r);
+            const BitBoard fileAttacks = RookLines::tables.file[r][RookLines::fileIndex((occupied >> f) & RookLines::FILE_INNER)] << f;
+            return rankAttacks | fileAttacks;
         }
 
         static BitBoard bishopAttacks(int sq, BitBoard occupied) {
@@ -175,7 +219,7 @@ class Board {
         }
 
         void initMagicMasks();
-        void initMagics(bool isRook, SliderMagic* magics, BitBoard* table);
+        void initBishopMagics(SliderMagic* magics, BitBoard* table);
 
         BitBoard getRookMagics(int fromSq) {
             return rookAttacks(fromSq, getBitboard(All));

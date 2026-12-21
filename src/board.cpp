@@ -42,25 +42,6 @@ void Board::initMagicMasks() {
     for (int index = 0; index < 64; index++)
     {
         BitBoard mask = 0;
-
-        for (int i = index + 8; i < 56; i += 8) {
-            setBit(mask, i);
-        }
-        for (int i = index - 8; i > 7; i -= 8) {
-            setBit(mask, i);
-        }
-
-        for (int i = index + 1; i % 8 != 7 && i % 8 != 0; i++) {
-            setBit(mask, i);
-        }
-
-        for (int i = index - 1; i % 8 != 7 && i % 8 != 0 && i >=0 ; i--) {
-            setBit(mask, i);
-        }
-
-		rookMask[index] = mask;
-
-        mask = 0;
         for (int i = index + 9; i % 8 != 7 && i % 8 != 0 && i < 56; i += 9) {
             setBit(mask, i);
         }
@@ -79,28 +60,9 @@ void Board::initMagicMasks() {
 
 
 // Inspired by http://web.archive.org/web/20160314001240/http://www.afewmorelines.com/understanding-magic-bitboards-in-chess-programming/
-// Magic numbers for the minimal index size of each square (12 bits and less
-// for rooks, 9 and less for bishops). initMagics() checks every one of them
-// and searches a new one for a square where it would not work.
-static constexpr BitBoard ROOK_MAGICS[64] = {
-    0x0080102040008000ULL, 0x0100210040008010ULL, 0x0200102200804008ULL, 0x81000a2100041000ULL,
-    0x3480020400080080ULL, 0x6200080200041081ULL, 0x8200010082000804ULL, 0xc08008c300002080ULL,
-    0x0201800080400022ULL, 0x0800400020005000ULL, 0x0809004100200010ULL, 0x0000801000080080ULL,
-    0x0402800800800402ULL, 0x0981000900040002ULL, 0x0044001004010208ULL, 0x0060800100004080ULL,
-    0x008d010020428000ULL, 0x4000908020004000ULL, 0x8c11010040102000ULL, 0x0210010010090321ULL,
-    0x000800800a040080ULL, 0x0010808004000200ULL, 0xa424040002019008ULL, 0x00400600084100a4ULL,
-    0x0040400080102082ULL, 0x01201001400040a1ULL, 0x2110802200401202ULL, 0x1090010100201008ULL,
-    0x0008040080080080ULL, 0x8218a02801401004ULL, 0x0095888400021001ULL, 0x3804144200290084ULL,
-    0x5100400026800884ULL, 0x0020005000400021ULL, 0x0000401101002002ULL, 0xc000080080801000ULL,
-    0x400c050011000800ULL, 0x00a4800200800400ULL, 0x0101100224000168ULL, 0x0209208042000421ULL,
-    0x0000800040008020ULL, 0x0010004020004002ULL, 0x0100200108410010ULL, 0x4040080010008080ULL,
-    0x1018000400088080ULL, 0x0002001008020004ULL, 0x0080020001008080ULL, 0x0000851040aa0004ULL,
-    0x2280004000200040ULL, 0x0408308102004200ULL, 0x0024402001190100ULL, 0x0010080010008080ULL,
-    0x0144040280080080ULL, 0x0202040002008080ULL, 0x0005102122084400ULL, 0x9004111040840200ULL,
-    0x4301011180442202ULL, 0x0004804010260106ULL, 0x4048a1104082022aULL, 0x0080200570001901ULL,
-    0xc001001088000205ULL, 0x0402000804011002ULL, 0x0001000200008421ULL, 0x0000003400804502ULL
-};
-
+// Magic numbers for the minimal index size of each square (9 bits and less).
+// initBishopMagics() checks every one of them and searches a new one for a
+// square where it would not work. Rooks do without, see RookLines in board.h.
 static constexpr BitBoard BISHOP_MAGICS[64] = {
     0x8540010a2c010020ULL, 0x00180204040a3010ULL, 0x2011810202000100ULL, 0x0004106200a80008ULL,
     0x0004152001000000ULL, 0x0002080404040800ULL, 0x0402180c24051008ULL, 0x0080250508014020ULL,
@@ -120,18 +82,18 @@ static constexpr BitBoard BISHOP_MAGICS[64] = {
     0x2086b00030120880ULL, 0x2100044931100081ULL, 0x2800420448008100ULL, 0x0410200101220410ULL
 };
 
-void Board::initMagics(bool isRook, SliderMagic* magics, BitBoard* table) {
+void Board::initBishopMagics(SliderMagic* magics, BitBoard* table) {
     std::array<BitBoard, 4096> occupancy{};
     std::array<BitBoard, 4096> attackSet{};
     std::array<int, 4096> epoch{};
     int attempts = 0;
 
     // Only used if a stored magic fails. Fixed seed, the same result every start.
-    std::mt19937_64 rng(isRook ? 0x9E3779B97F4A7C15ULL : 0xD1B54A32D192ED03ULL);
+    std::mt19937_64 rng(0xD1B54A32D192ED03ULL);
 
     size_t offset = 0;
     for (int square = 0; square < 64; square++) {
-        const BitBoard mask = isRook ? rookMask[square] : bishopMask[square];
+        const BitBoard mask = bishopMask[square];
         const int bits = std::popcount(mask);
         const uint32_t shift = 64 - bits;
 
@@ -143,26 +105,17 @@ void Board::initMagics(bool isRook, SliderMagic* magics, BitBoard* table) {
         BitBoard n = 0;
         do {
             occupancy[size] = n;
-            BitBoard moves = 0;
-            if (isRook) {
-                moves = southOccludedMoves(origin, ~n);
-                moves |= northOccludedMoves(origin, ~n);
-                moves |= westOccludedMoves(origin, ~n);
-                moves |= eastOccludedMoves(origin, ~n);
-            }
-            else {
-                moves = northEastOccludedMoves(origin, ~n);
-                moves |= northWestccludedMoves(origin, ~n);
-                moves |= southEastOccludedMoves(origin, ~n);
-                moves |= southWestOccludedMoves(origin, ~n);
-            }
+            BitBoard moves = northEastOccludedMoves(origin, ~n);
+            moves |= northWestccludedMoves(origin, ~n);
+            moves |= southEastOccludedMoves(origin, ~n);
+            moves |= southWestOccludedMoves(origin, ~n);
             attackSet[size] = moves;
             n = (n - mask) & mask;
             size++;
         } while (n);
 
         BitBoard* attacks = table + offset;
-        BitBoard magicNumber = isRook ? ROOK_MAGICS[square] : BISHOP_MAGICS[square];
+        BitBoard magicNumber = BISHOP_MAGICS[square];
         bool fail = false;
         bool first = true;
         do {
@@ -273,15 +226,12 @@ Board::Board(){
 
     zobrist.initKeys();
     initMagicMasks();
-    // The slider tables are the same for every board, fill them once.
-    // 102400 rook and 5248 bishop entries.
+    // The bishop table is the same for every board, fill it once.
     static std::once_flag magicsOnce;
     std::call_once(magicsOnce, [this] {
-        constexpr size_t ROOK_ENTRIES = 102400;
         constexpr size_t BISHOP_ENTRIES = 5248;
-        auto* table = static_cast<BitBoard*>(LargePages::allocate((ROOK_ENTRIES + BISHOP_ENTRIES) * sizeof(BitBoard)));
-        initMagics(true, rookMagics, table);
-        initMagics(false, bishopMagics, table + ROOK_ENTRIES);
+        auto* table = static_cast<BitBoard*>(LargePages::allocate(BISHOP_ENTRIES * sizeof(BitBoard)));
+        initBishopMagics(bishopMagics, table);
     });
     initSqBetween();
 
