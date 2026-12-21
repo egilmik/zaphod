@@ -6,6 +6,8 @@
 #include <cstdlib>
 #include <cassert>
 #include "largepages.h"
+#include <bit>
+#include <mutex>
 
 void Board::initSqBetween(){
 
@@ -77,42 +79,70 @@ void Board::initMagicMasks() {
 
 
 // Inspired by http://web.archive.org/web/20160314001240/http://www.afewmorelines.com/understanding-magic-bitboards-in-chess-programming/
-void Board::initMagics(bool isRook, std::array<std::array<BitBoard, 4096>, 64>* magicMoves, std::array<BitBoard,64> &moveMask, std::array<BitBoard, 64>& magicNumberArray, std::array<BitBoard, 64>& magicShiftArray) {
-    //magicMovesRook = new std::array<std::array<BitBoard, 4096>, 64>();
+// Magic numbers for the minimal index size of each square (12 bits and less
+// for rooks, 9 and less for bishops). initMagics() checks every one of them
+// and searches a new one for a square where it would not work.
+static constexpr BitBoard ROOK_MAGICS[64] = {
+    0x0080102040008000ULL, 0x0100210040008010ULL, 0x0200102200804008ULL, 0x81000a2100041000ULL,
+    0x3480020400080080ULL, 0x6200080200041081ULL, 0x8200010082000804ULL, 0xc08008c300002080ULL,
+    0x0201800080400022ULL, 0x0800400020005000ULL, 0x0809004100200010ULL, 0x0000801000080080ULL,
+    0x0402800800800402ULL, 0x0981000900040002ULL, 0x0044001004010208ULL, 0x0060800100004080ULL,
+    0x008d010020428000ULL, 0x4000908020004000ULL, 0x8c11010040102000ULL, 0x0210010010090321ULL,
+    0x000800800a040080ULL, 0x0010808004000200ULL, 0xa424040002019008ULL, 0x00400600084100a4ULL,
+    0x0040400080102082ULL, 0x01201001400040a1ULL, 0x2110802200401202ULL, 0x1090010100201008ULL,
+    0x0008040080080080ULL, 0x8218a02801401004ULL, 0x0095888400021001ULL, 0x3804144200290084ULL,
+    0x5100400026800884ULL, 0x0020005000400021ULL, 0x0000401101002002ULL, 0xc000080080801000ULL,
+    0x400c050011000800ULL, 0x00a4800200800400ULL, 0x0101100224000168ULL, 0x0209208042000421ULL,
+    0x0000800040008020ULL, 0x0010004020004002ULL, 0x0100200108410010ULL, 0x4040080010008080ULL,
+    0x1018000400088080ULL, 0x0002001008020004ULL, 0x0080020001008080ULL, 0x0000851040aa0004ULL,
+    0x2280004000200040ULL, 0x0408308102004200ULL, 0x0024402001190100ULL, 0x0010080010008080ULL,
+    0x0144040280080080ULL, 0x0202040002008080ULL, 0x0005102122084400ULL, 0x9004111040840200ULL,
+    0x4301011180442202ULL, 0x0004804010260106ULL, 0x4048a1104082022aULL, 0x0080200570001901ULL,
+    0xc001001088000205ULL, 0x0402000804011002ULL, 0x0001000200008421ULL, 0x0000003400804502ULL
+};
 
+static constexpr BitBoard BISHOP_MAGICS[64] = {
+    0x8540010a2c010020ULL, 0x00180204040a3010ULL, 0x2011810202000100ULL, 0x0004106200a80008ULL,
+    0x0004152001000000ULL, 0x0002080404040800ULL, 0x0402180c24051008ULL, 0x0080250508014020ULL,
+    0x0000100428680448ULL, 0x0000200102620344ULL, 0x0408e88801002010ULL, 0x8086484481000000ULL,
+    0x10241202111020a3ULL, 0x0080061202200000ULL, 0x0800008804110428ULL, 0xc400020098841000ULL,
+    0x0851104044084484ULL, 0x0002000908010410ULL, 0x0020401000802044ULL, 0x0070234802802003ULL,
+    0x2204080a80a00000ULL, 0x534d00a210008400ULL, 0x0a9a040101100260ULL, 0x2001080080809000ULL,
+    0x0010640040140400ULL, 0x0201600008020400ULL, 0x4414020091180101ULL, 0x0289090008004100ULL,
+    0x40810040c4004041ULL, 0x0000810000806002ULL, 0x08880100029c8822ULL, 0x1084820480250400ULL,
+    0x0824108480400405ULL, 0x8008014808300218ULL, 0x0004680800050200ULL, 0x0028e00800210810ULL,
+    0x2004280200102008ULL, 0x1101420200818802ULL, 0xa0022202002400a0ULL, 0x04a8004888ed0c81ULL,
+    0x408104104204249cULL, 0x804480d808002002ULL, 0x0258402411001008ULL, 0x0150006013000800ULL,
+    0x102c020202010414ULL, 0x0050200084200500ULL, 0x6220040400508092ULL, 0x0010008a95808900ULL,
+    0x0242080404042000ULL, 0x5002010141502000ULL, 0x1800019248080710ULL, 0x0300200104090008ULL,
+    0x3808001322020140ULL, 0x0801046004210002ULL, 0x0010840108020110ULL, 0x0011040820802005ULL,
+    0x0400841401040200ULL, 0x0a00a08048083410ULL, 0x0002480022091010ULL, 0x0410848100840402ULL,
+    0x2086b00030120880ULL, 0x2100044931100081ULL, 0x2800420448008100ULL, 0x0410200101220410ULL
+};
+
+void Board::initMagics(bool isRook, SliderMagic* magics, BitBoard* table) {
     std::array<BitBoard, 4096> occupancy{};
     std::array<BitBoard, 4096> attackSet{};
-    std::array<BitBoard, 64> rookMagicStart{};
-    rookMagicStart = {36028901172019232,18023263326183424,9007886516619266,9011666154947074,20266206980212740,720716884428980258,36591749136842762,
-                        72058438544916736,4512396831887616,87995558404098,77691493766660352,43980738003072,141905786570768,5070964808253464,
-                        158331834466817,36046389746115600,18014948267425810,1161964163179221504,36187135351458048,905223662575027232,564049532749824,1152922604185714824,
-                        4611690429363523712,1136895090327875,162199957477007408,2326566877011968,283674136285312,17596481282050,4611967802776485890,
-                        9228157116357810178,72620546142109953,2269396831600704,16176948004534616096,18014948401094658,578730145377027072,1130323724206096,
-                        35253225816384,1100049563664,282024736719113,70369318797440,36169681609981952,576478387977061376,1125934270777856,8933599101186,
-                        3458768911900622980,562952369471489,1892640084159697024,9223377268704411649,18019896352849992,35529043353620,9223654062125482144,281543700516880,
-                        1153488857203737088,70918533808256,549761319456,71470405386816,72568052678690,162129623093625601,106108274348042,577595586010711297,
-                        4908928026778026497,71571402166274,2305852114812862980,5915373099352450 };
+    std::array<int, 4096> epoch{};
+    int attempts = 0;
 
+    // Only used if a stored magic fails. Fixed seed, the same result every start.
+    std::mt19937_64 rng(isRook ? 0x9E3779B97F4A7C15ULL : 0xD1B54A32D192ED03ULL);
 
-    std::mt19937_64 rng(std::random_device{}());
-    std::uniform_int_distribution<uint64_t> distribution(0, UINT64_MAX);
-
+    size_t offset = 0;
     for (int square = 0; square < 64; square++) {
-
-
-        std::array<BitBoard, 4096> epoch{};
-
-        //Carry-Ripler to enumerate all subsets of mask
-        BitBoard mask = moveMask[square];
+        const BitBoard mask = isRook ? rookMask[square] : bishopMask[square];
+        const int bits = std::popcount(mask);
+        const uint32_t shift = 64 - bits;
 
         BitBoard origin = 0;
         setBit(origin, square);
 
+        //Carry-Rippler to enumerate all subsets of mask
         int size = 0;
         BitBoard n = 0;
         do {
             occupancy[size] = n;
-            
             BitBoard moves = 0;
             if (isRook) {
                 moves = southOccludedMoves(origin, ~n);
@@ -121,73 +151,47 @@ void Board::initMagics(bool isRook, std::array<std::array<BitBoard, 4096>, 64>* 
                 moves |= eastOccludedMoves(origin, ~n);
             }
             else {
-
                 moves = northEastOccludedMoves(origin, ~n);
                 moves |= northWestccludedMoves(origin, ~n);
                 moves |= southEastOccludedMoves(origin, ~n);
                 moves |= southWestOccludedMoves(origin, ~n);
             }
-
             attackSet[size] = moves;
-
-            //TODO generate attackset
             n = (n - mask) & mask;
             size++;
         } while (n);
 
-        //Generate first magic or use already known from array
-        BitBoard magicNumber = distribution(rng) & distribution(rng) & distribution(rng) & distribution(rng);;
-        if (isRook) {
-            magicNumber = rookMagicStart[square];
-        }
-        int attempts = 0;
-
+        BitBoard* attacks = table + offset;
+        BitBoard magicNumber = isRook ? ROOK_MAGICS[square] : BISHOP_MAGICS[square];
         bool fail = false;
-
-        uint32_t magicShift = 52;
-
-        do
-        {
-            // First time we might already know the magic from the array
-            if (attempts > 0) {
-                magicNumber = distribution(rng) & distribution(rng) & distribution(rng) & distribution(rng); // generate a random number with not many bits set
+        bool first = true;
+        do {
+            if (!first) {
+                // A magic needs many high bits in mask * magic to spread the index.
+                do {
+                    magicNumber = rng() & rng() & rng();
+                } while (std::popcount((mask * magicNumber) >> 56) < 6);
             }
-            
-            //for (int j = 0; j < size; j++) (*magicMovesRook)[square][j] = 0;
+            first = false;
+
             attempts++;
-
-            uint64_t index = 0;
             fail = false;
-
-
-
-            for (int i = 0; i < size && !fail ; i++)
-            {
-
-                BitBoard mask = (occupancy[i] & moveMask[square]);
-
-                index = (mask * magicNumber) >> magicShift;
-
+            for (int i = 0; i < size; i++) {
+                const uint64_t index = (occupancy[i] * magicNumber) >> shift;
                 if (epoch[index] < attempts) {
                     epoch[index] = attempts;
-                    (*magicMoves)[square][index] = attackSet[i];
+                    attacks[index] = attackSet[i];
                 }
-                else if ((*magicMoves)[square][index] != attackSet[i]) {
+                else if (attacks[index] != attackSet[i]) {
                     fail = true;
+                    break;
                 }
-
-
-                
             }
         } while (fail);
-        magicNumberArray[square] = magicNumber;
-        //std::cout << magicNumber << std::endl;
-        magicShiftArray[square] = magicShift;
 
+        magics[square] = { mask, magicNumber, attacks, shift };
+        offset += size_t(1) << bits;
     }
-
-
-
 }
 
 static std::array<BitBoard,64> initKingMask(){
@@ -269,13 +273,16 @@ Board::Board(){
 
     zobrist.initKeys();
     initMagicMasks();
-    // Owned by the board for its whole life, like before. Large pages, the
-    // lookups land all over these 2 MiB tables.
-    using MagicTable = std::array<std::array<BitBoard, 4096>, 64>;
-    magicMovesRook = new (LargePages::allocate(sizeof(MagicTable))) MagicTable();
-    magicMovesBishop = new (LargePages::allocate(sizeof(MagicTable))) MagicTable();
-    initMagics(true, magicMovesRook, rookMask, magicNumberRook, magicNumberShiftsRook);
-    initMagics(false, magicMovesBishop, bishopMask, magicNumberBishop, magicNumberShiftsBishop);
+    // The slider tables are the same for every board, fill them once.
+    // 102400 rook and 5248 bishop entries.
+    static std::once_flag magicsOnce;
+    std::call_once(magicsOnce, [this] {
+        constexpr size_t ROOK_ENTRIES = 102400;
+        constexpr size_t BISHOP_ENTRIES = 5248;
+        auto* table = static_cast<BitBoard*>(LargePages::allocate((ROOK_ENTRIES + BISHOP_ENTRIES) * sizeof(BitBoard)));
+        initMagics(true, rookMagics, table);
+        initMagics(false, bishopMagics, table + ROOK_ENTRIES);
+    });
     initSqBetween();
 
     nnue.loadEmbedded();
@@ -296,6 +303,7 @@ void Board::clearBoard()
         mailBoxBoard[i] = All;
     }
     historyPly = 0;
+    irreversiblePly = 0;
     halfMoveClock = 0;
 
     hashKey = 0;
@@ -356,12 +364,12 @@ inline void Board::removePiece(int sq, BitBoardEnum color)
 }
 
 bool Board::hasPositionRepeated() {
-    int moves = std::min(halfMoveClock, historyPly);
     int moveCounter = 0;
 
     // Every move and null move flips the side to move, and the side to move
     // is part of the key, so only every second earlier position can match.
-    for (int i = historyPly-2; i >= 0; i -= 2) {
+    // Nothing from before the last capture or pawn move can match either.
+    for (int i = historyPly-2; i >= irreversiblePly; i -= 2) {
 
          
         if (keyHistory[i].hashKey == hashKey) {
@@ -440,10 +448,8 @@ void Board::calculateCheckers() {
     //  Finding pieces giving check to the current side to move
     checkers = 0;
 
-    uint64_t magic = ((getBitboard(All) & rookMask[kingSquare]) * magicNumberRook[kingSquare]) >> magicNumberShiftsRook[kingSquare];
-    checkers |= (*magicMovesRook)[kingSquare][magic] & (getBitboard(Q + getOtherSide()) | getBitboard(R + getOtherSide()));
-    magic = ((getBitboard(All) & bishopMask[kingSquare]) * magicNumberBishop[kingSquare]) >> magicNumberShiftsBishop[kingSquare];
-    checkers |= (*magicMovesBishop)[kingSquare][magic] & (getBitboard(Q + getOtherSide()) | getBitboard(B + getOtherSide()));
+    checkers |= rookAttacks(kingSquare, getBitboard(All)) & (getBitboard(Q + getOtherSide()) | getBitboard(R + getOtherSide()));
+    checkers |= bishopAttacks(kingSquare, getBitboard(All)) & (getBitboard(Q + getOtherSide()) | getBitboard(B + getOtherSide()));
 
     checkers |= getKnightMask(kingSquare) & getBitboard(N + getOtherSide());
 
@@ -554,6 +560,7 @@ void Board::parseFen(std::string fen){
     hashKey = generateHashKey();
     pawnHashKey = generatePawnHashKey();
     historyPly = 0;
+    irreversiblePly = 0;
     calculateCheckers();
     calculateSnipersPins();
     calculateThreats();
@@ -619,13 +626,11 @@ BitBoard Board::calculateSnipers(int kingSquare, BitBoardEnum attackerColor)
     BitBoard snipers = 0;
 
     // Rook and Queen
-    uint64_t magic = ((rookMask[kingSquare] & bitBoardArray[attackerColor]) * magicNumberRook[kingSquare]) >> magicNumberShiftsRook[kingSquare];
-    BitBoard boardQR = (*magicMovesRook)[kingSquare][magic] & (bitBoardArray[Q+attackerColor] | bitBoardArray[R+attackerColor]);
+    BitBoard boardQR = rookAttacks(kingSquare, bitBoardArray[attackerColor]) & (bitBoardArray[Q+attackerColor] | bitBoardArray[R+attackerColor]);
 
 
     // For bishop and queen
-    magic = ((bishopMask[kingSquare] & bitBoardArray[attackerColor]) * magicNumberBishop[kingSquare]) >> magicNumberShiftsBishop[kingSquare];
-    BitBoard boardQB = (*magicMovesBishop)[kingSquare][magic] & (bitBoardArray[Q + attackerColor] | bitBoardArray[B + attackerColor]);
+    BitBoard boardQB = bishopAttacks(kingSquare, bitBoardArray[attackerColor]) & (bitBoardArray[Q + attackerColor] | bitBoardArray[B + attackerColor]);
 
     return (boardQB | boardQR);
 
@@ -804,6 +809,7 @@ bool Board::makeMove(Move move) {
     MoveUndoInfo *histMove = &moveHistory[historyPly];
     
     histMove->halfMoveClock = halfMoveClock;
+    histMove->irreversiblePly = static_cast<int16_t>(irreversiblePly);
     histMove->fullMoveClock = fullMoveClock;
     histMove->sideToMove = static_cast<uint8_t>(sideToMove);
     histMove->enPassantSqCopy = enPassantSq;
@@ -868,6 +874,7 @@ bool Board::makeMove(Move move) {
         }
         // Capture resets halfmoveclock
         halfMoveClock = 0;
+        irreversiblePly = historyPly;
     }
 
     // Pop and set bits in piece and all board
@@ -885,6 +892,7 @@ bool Board::makeMove(Move move) {
     // Reset halfmoveclock if there is a pawn move
     if (piece == P + sideToMove) {
         halfMoveClock = 0;
+        irreversiblePly = historyPly;
     }
 
     if (doublePush) {
@@ -1057,6 +1065,7 @@ void Board::revertLastMove()
 
     sideToMove = static_cast<BitBoardEnum>(info->sideToMove);
     halfMoveClock = info->halfMoveClock;
+    irreversiblePly = info->irreversiblePly;
     fullMoveClock = info->fullMoveClock;
     enPassantSq = info->enPassantSqCopy;
     checkers = info->checkers;

@@ -28,6 +28,7 @@ struct alignas(64) MoveUndoInfo {
     int8_t enPassantSqCopy = -1; // 1 byte
     bool pinsValid = false;
     bool threatsValid = false;
+    int16_t irreversiblePly = 0;
 };
 
 struct HashKeys {
@@ -149,27 +150,39 @@ class Board {
 
 
         
-        std::array<std::array<BitBoard, 4096>, 64>* magicMovesRook;
-        std::array<std::array<BitBoard, 4096>, 64>* magicMovesBishop;
-        std::array<BitBoard, 64> magicNumberRook{};
-        std::array<BitBoard, 64> magicNumberBishop{};
-        std::array<BitBoard, 64> magicNumberShiftsBishop{};
-        std::array<BitBoard, 64> magicNumberShiftsRook{};
+        // Fancy magic bitboards: each square owns a dense slice of a shared
+        // table, sized for exactly the occupancies its mask allows.
+        struct SliderMagic {
+            BitBoard mask;
+            BitBoard magic;
+            const BitBoard* attacks;
+            uint32_t shift;
+        };
+        inline static SliderMagic rookMagics[64]{};
+        inline static SliderMagic bishopMagics[64]{};
+
         std::array<BitBoard, 64> rookMask{};
         std::array<BitBoard, 64> bishopMask{};
 
-        
+        static BitBoard rookAttacks(int sq, BitBoard occupied) {
+            const SliderMagic& m = rookMagics[sq];
+            return m.attacks[((occupied & m.mask) * m.magic) >> m.shift];
+        }
+
+        static BitBoard bishopAttacks(int sq, BitBoard occupied) {
+            const SliderMagic& m = bishopMagics[sq];
+            return m.attacks[((occupied & m.mask) * m.magic) >> m.shift];
+        }
+
         void initMagicMasks();
-        void initMagics(bool isRook, std::array<std::array<BitBoard, 4096>, 64>* magicMoves, std::array<BitBoard, 64>& moveMask, std::array<BitBoard, 64>& magicNumber, std::array<BitBoard, 64>& magicShift);
+        void initMagics(bool isRook, SliderMagic* magics, BitBoard* table);
 
         BitBoard getRookMagics(int fromSq) {
-            uint64_t magic = ((getBitboard(All) & rookMask[fromSq]) * magicNumberRook[fromSq]) >> magicNumberShiftsRook[fromSq];
-            return (*magicMovesRook)[fromSq][magic];
+            return rookAttacks(fromSq, getBitboard(All));
         }
 
         BitBoard getBishopMagics(int fromSq) {
-            uint64_t magic = ((getBitboard(All) & bishopMask[fromSq]) * magicNumberBishop[fromSq]) >> magicNumberShiftsBishop[fromSq];
-            return (*magicMovesBishop)[fromSq][magic];
+            return bishopAttacks(fromSq, getBitboard(All));
         }
          
         BitBoard getKnightMask(int square) { return knightmask[square]; };
@@ -339,6 +352,9 @@ class Board {
         HashKeys keyHistory[MAXMOVEHISTORY];
 
         int historyPly = 0;
+        // historyPly right after the last capture or pawn move. Positions
+        // before it cannot come back, see hasPositionRepeated().
+        int irreversiblePly = 0;
 
         int halfMoveClock = 0;
         int fullMoveClock = 1;

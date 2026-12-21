@@ -688,44 +688,43 @@ int Search::qsearch(Board &board, int alpha, int beta,int depth, int ply, bool p
 
 
     
-    History::ContSlice* contCorrections[History::CONT_PLIES] = {};
-    for (int i = 0; i < History::CONT_PLIES; i++) {
-        // No move has been made yet, so ply - 1
-        int prev = ply - History::contCorrectionOffset[i]-1;
-        if (prev >= 0 && ss[prev].movedPiece != All) {
-            contCorrections[i] = history.contCorrectionSlice(BitBoardEnum(ss[prev].movedPiece), ss[prev].move.to());
-        }
-        else if (prev >= 0 && ss[prev].isNullMove) {
-            contCorrections[i] = history.contCorrectionSlice(BitBoardEnum(P), 0);
-        }
-    }
-
-    int correction = history.correction(board.getSideToMove(), board.getCurrentKeys());
-    
-    BitBoardEnum piece = ss[ply - 1].movedPiece;
-    int toSq = ss[ply - 1].move.to();
-
-    if (ss[ply - 1].isNullMove || piece == All) {
-        piece = P;
-        toSq = 0;
-    }
-
-    int contCorrection = history.contCorrectionScore(contCorrections, piece, toSq, 0) * contCorrectionWeight1Ply();
-    contCorrection += history.contCorrectionScore(contCorrections, piece, toSq, 1) * contCorrectionWeight2Ply();
-    contCorrection += history.contCorrectionScore(contCorrections, piece, toSq, 2) * contCorrectionWeight4Ply();
-    contCorrection += history.contCorrectionScore(contCorrections, piece, toSq, 3) * contCorrectionWeight6Ply();
-    contCorrection /= 1024;
-
-    correction += contCorrection;
-
-
-
     bool inCheck = board.getCheckers() > 0;
 
     if (inCheck) {
         ss[ply].staticEval = -MATESCORE - 1;
     }
     else {
+        // The correction only goes into the static evaluation.
+        History::ContSlice* contCorrections[History::CONT_PLIES] = {};
+        for (int i = 0; i < History::CONT_PLIES; i++) {
+            // No move has been made yet, so ply - 1
+            int prev = ply - History::contCorrectionOffset[i]-1;
+            if (prev >= 0 && ss[prev].movedPiece != All) {
+                contCorrections[i] = history.contCorrectionSlice(BitBoardEnum(ss[prev].movedPiece), ss[prev].move.to());
+            }
+            else if (prev >= 0 && ss[prev].isNullMove) {
+                contCorrections[i] = history.contCorrectionSlice(BitBoardEnum(P), 0);
+            }
+        }
+
+        int correction = history.correction(board.getSideToMove(), board.getCurrentKeys());
+    
+        BitBoardEnum piece = ss[ply - 1].movedPiece;
+        int toSq = ss[ply - 1].move.to();
+
+        if (ss[ply - 1].isNullMove || piece == All) {
+            piece = P;
+            toSq = 0;
+        }
+
+        int contCorrection = history.contCorrectionScore(contCorrections, piece, toSq, 0) * contCorrectionWeight1Ply();
+        contCorrection += history.contCorrectionScore(contCorrections, piece, toSq, 1) * contCorrectionWeight2Ply();
+        contCorrection += history.contCorrectionScore(contCorrections, piece, toSq, 2) * contCorrectionWeight4Ply();
+        contCorrection += history.contCorrectionScore(contCorrections, piece, toSq, 3) * contCorrectionWeight6Ply();
+        contCorrection /= 1024;
+
+        correction += contCorrection;
+
         if (ttHit && tte.staticEval != (-MATESCORE - 1)) {
             ss[ply].rawStaticEval = tte.staticEval;
         }

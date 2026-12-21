@@ -32,11 +32,9 @@ namespace See {
         BitBoard attackersTo = 0;
 
 
-        uint64_t magic = ((occupied & board.rookMask[toSq]) * board.magicNumberRook[toSq]) >> board.magicNumberShiftsRook[toSq];
-        attackersTo |= (*board.magicMovesRook)[toSq][magic] & (board.getBitboard(Q) | board.getBitboard(R) | board.getBitboard(q) | board.getBitboard(r));
+        attackersTo |= Board::rookAttacks(toSq, occupied) & (board.getBitboard(Q) | board.getBitboard(R) | board.getBitboard(q) | board.getBitboard(r));
 
-        magic = ((occupied & board.bishopMask[toSq]) * board.magicNumberBishop[toSq]) >> board.magicNumberShiftsBishop[toSq];
-        attackersTo |= (*board.magicMovesBishop)[toSq][magic] & (board.getBitboard(Q) | board.getBitboard(B) | board.getBitboard(q) | board.getBitboard(b));
+        attackersTo |= Board::bishopAttacks(toSq, occupied) & (board.getBitboard(Q) | board.getBitboard(B) | board.getBitboard(q) | board.getBitboard(b));
 
         attackersTo |= board.getKnightMask(toSq) & (board.getBitboard(N) | board.getBitboard(n));
 
@@ -107,11 +105,9 @@ namespace See {
             attackersTo ^= board.sqBB[fromSq];
             occupied ^= board.sqBB[fromSq];
 
-            uint64_t magic = ((occupied & board.rookMask[toSq]) * board.magicNumberRook[toSq]) >> board.magicNumberShiftsRook[toSq];
-            attackersTo |= (*board.magicMovesRook)[toSq][magic] & ((board.getBitboard(Q) | board.getBitboard(R) | board.getBitboard(q) | board.getBitboard(r)) & occupied);
+            attackersTo |= Board::rookAttacks(toSq, occupied) & ((board.getBitboard(Q) | board.getBitboard(R) | board.getBitboard(q) | board.getBitboard(r)) & occupied);
 
-            magic = ((occupied & board.bishopMask[toSq]) * board.magicNumberBishop[toSq]) >> board.magicNumberShiftsBishop[toSq];
-            attackersTo |= (*board.magicMovesBishop)[toSq][magic] & ((board.getBitboard(Q) | board.getBitboard(B) | board.getBitboard(q) | board.getBitboard(b)) & occupied);
+            attackersTo |= Board::bishopAttacks(toSq, occupied) & ((board.getBitboard(Q) | board.getBitboard(B) | board.getBitboard(q) | board.getBitboard(b)) & occupied);
 
             // Pawns attacking toSq were all found up front, and the one just
             // used is gone from attackersTo, so there is nothing to add.

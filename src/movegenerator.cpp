@@ -522,10 +522,8 @@ void MoveGenerator::generatePawnNoisy() {
                 all |= Board::sqBB[toSq];
 
 
-                uint64_t magic = ((all & board->rookMask[kingSquare]) * board->magicNumberRook[kingSquare]) >> board->magicNumberShiftsRook[kingSquare];
-                checkers |= (*board->magicMovesRook)[kingSquare][magic] & (board->getBitboard(Q + board->getOtherSide()) | board->getBitboard(R + board->getOtherSide()));
-                magic = ((all & board->bishopMask[kingSquare]) * board->magicNumberBishop[kingSquare]) >> board->magicNumberShiftsBishop[kingSquare];
-                checkers |= (*board->magicMovesBishop)[kingSquare][magic] & (board->getBitboard(Q + board->getOtherSide()) | board->getBitboard(B + board->getOtherSide()));
+                checkers |= Board::rookAttacks(kingSquare, all) & (board->getBitboard(Q + board->getOtherSide()) | board->getBitboard(R + board->getOtherSide()));
+                checkers |= Board::bishopAttacks(kingSquare, all) & (board->getBitboard(Q + board->getOtherSide()) | board->getBitboard(B + board->getOtherSide()));
 
                 if (checkers == 0) {
                     addNoisy(Move::make<MoveType::EN_PASSANT>(fromSq, toSq));
@@ -802,10 +800,8 @@ void MoveGenerator::generatePawnMoves(Board& board, MoveList& moveList, int king
                 all |= board.sqBB[toSq];
                 
                 
-                uint64_t magic = ((all & board.rookMask[kingSquare]) * board.magicNumberRook[kingSquare]) >> board.magicNumberShiftsRook[kingSquare];
-                checkers |= (*board.magicMovesRook)[kingSquare][magic] & (board.getBitboard(Q + board.getOtherSide()) | board.getBitboard(R + board.getOtherSide()));
-                magic = ((all & board.bishopMask[kingSquare]) * board.magicNumberBishop[kingSquare]) >> board.magicNumberShiftsBishop[kingSquare];
-                checkers |= (*board.magicMovesBishop)[kingSquare][magic] & (board.getBitboard(Q + board.getOtherSide()) | board.getBitboard(B + board.getOtherSide()));
+                checkers |= Board::rookAttacks(kingSquare, all) & (board.getBitboard(Q + board.getOtherSide()) | board.getBitboard(R + board.getOtherSide()));
+                checkers |= Board::bishopAttacks(kingSquare, all) & (board.getBitboard(Q + board.getOtherSide()) | board.getBitboard(B + board.getOtherSide()));
 
                 if(checkers == 0){
                     moveList.moves[moveList.counter++] = Move::make<MoveType::EN_PASSANT>(fromSq, toSq);
@@ -1103,13 +1099,11 @@ void MoveGenerator::computeKingDanger() {
 
     while (enemyRooks) {
         int sq = board->popLsb(enemyRooks);
-        uint64_t magic = ((all & board->rookMask[sq]) * board->magicNumberRook[sq]) >> board->magicNumberShiftsRook[sq];
-        danger |= (*board->magicMovesRook)[sq][magic];
+        danger |= Board::rookAttacks(sq, all);
     }
     while (enemyBishops) {
         int sq = board->popLsb(enemyBishops);
-        uint64_t magic = ((all & board->bishopMask[sq]) * board->magicNumberBishop[sq]) >> board->magicNumberShiftsBishop[sq];
-        danger |= (*board->magicMovesBishop)[sq][magic];
+        danger |= Board::bishopAttacks(sq, all);
     }
 
     // Enemy pawns
