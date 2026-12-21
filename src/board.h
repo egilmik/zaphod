@@ -245,6 +245,7 @@ class Board {
         BitBoard getEnemyBoard() { return sideToMove == White ? bitBoardArray[Black] : bitBoardArray[White]; };
         BitBoard getOwnBoard() { return bitBoardArray[sideToMove]; };
         void changeSideToMove();
+        void updateCastlingRights(BitBoardEnum piece, int fromSq, int toSq, bool capture);
         BitBoardEnum getSideToMove() { return sideToMove; };
         BitBoardEnum getOtherSide() { return sideToMove == White ? Black : White; };
 

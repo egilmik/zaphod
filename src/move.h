@@ -73,6 +73,16 @@ class Move {
     protected:
 };
 
+// Room for N moves that starts out uninitialised, unlike an array of Move,
+// which zeroes every entry. For lists that are filled behind a counter.
+template <int N>
+struct UninitializedMoves {
+    union { Move moves[N]; };
+    UninitializedMoves() {}
+    Move& operator[](int i) { return moves[i]; }
+    const Move& operator[](int i) const { return moves[i]; }
+};
+
 struct MoveList{
     //218 seems to be the largest nr of moves for a position https://www.chessprogramming.org/Chess_Position
     //No additional instructions to allocate 250, just to sure :)

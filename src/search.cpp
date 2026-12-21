@@ -364,8 +364,8 @@ int Search::negamax(Board& board, int depth, int alpha, int beta, int ply, bool 
 
     MoveGenerator& moveGen = moveGenStack[ply];
     // Every move a position can have fits, see MoveGenerator.
-    Move failLowQuiet[256];
-    Move failLowNoisy[256];
+    UninitializedMoves<256> failLowQuiet;
+    UninitializedMoves<256> failLowNoisy;
     int failLowQuietCount = 0;
     int failLowNoisyCount = 0;
 

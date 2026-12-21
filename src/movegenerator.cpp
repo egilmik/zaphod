@@ -49,7 +49,8 @@ void MoveGenerator::init(Board& b, Move tt, bool onlyCaptures, History *hist, Hi
         checkMask = inBetween | checkers;
     }
 
-    computeKingDanger();
+    // Worked out when king moves are first generated, see kingDanger().
+    kingDangerValid = false;
 }
 
 bool MoveGenerator::isMoveLegal(Move move) {
@@ -94,14 +95,15 @@ bool MoveGenerator::isMoveLegal(Move move) {
     // In double check only king moves are legal — a non-king move can capture one checker
     // but the second checker still gives check, so it doesn't resolve the position
     if (board->countSetBits(board->getCheckers()) >= 2 && normPiece != K) return false;
-    MoveList list;
     switch (normPiece) {
-    case P:
+    case P: {
+        MoveList list;
         generatePawnMoves(*board, list, kingSquare, board->getPins(), board->getSnipers());
         for (int i = 0; i < list.counter; i++) {
             if (list.moves[i].value == move.value) return true;
         }
         break;
+    }
     case N:{
         if (board->getPins() & fromBB) return false;
         BitBoard targets = board->getKnightMask(move.from()) & ~ownBoard & checkMask;
@@ -126,6 +128,7 @@ bool MoveGenerator::isMoveLegal(Move move) {
             board->getBitboard(static_cast<BitBoardEnum>(P + board->getOtherSide())),
             board->getOtherSide());
         if (enemyPawnAtks & toBB) return false;
+        MoveList list;
         generateKingMoves(*board, list, board->getCheckers(), kingSquare, board->getPins(), board->getSnipers());
         for (int i = 0; i < list.counter; i++) {
             if (list.moves[i].value == move.value) return true;
@@ -330,8 +333,20 @@ void MoveGenerator::sortNoisyMoves() {
 }
 
 void MoveGenerator::scoreQuietMoves() {
+    const int side = (board->getSideToMove() == Black);
+    const BitBoard threats = board->getThreats();
+    const History::ButterflySide& butterfly = history->butterflyTable(side);
+    const History::PieceToTable& pieceTo = history->pieceToTable();
 
-    int side =  (board->getSideToMove() == Black);
+    // A missing slice adds 0 * weight / 100 = 0, the same as skipping it.
+    const History::ContSlice* cont[History::CONT_PLIES];
+    for (int k = 0; k < History::CONT_PLIES; k++) {
+        cont[k] = (contSlices && contSlices[k]) ? contSlices[k] : &History::zeroSlice;
+    }
+    const int w0 = movegenContWeight1Ply();
+    const int w1 = movegenContWeight2Ply();
+    const int w2 = movegenContWeight4Ply();
+    const int w3 = movegenContWeight6Ply();
 
     for (int i = 0; i < quietCount; i++) {
         
@@ -340,15 +355,21 @@ void MoveGenerator::scoreQuietMoves() {
             i--;
             continue;
         }
-        BitBoardEnum piece = board->getPieceOnSquare(quietMoves[i].move.from());
-        quietMoves[i].score += history->butterflyScore(board->getSideToMove(), quietMoves[i].move, board->getThreats());
-        quietMoves[i].score += history->pieceToScore(piece, quietMoves[i].move, board->getThreats());
-        if(contSlices){            
-            quietMoves[i].score += history->contScore(contSlices, piece, quietMoves[i].move.to(), 0) * movegenContWeight1Ply() / 100;
-            quietMoves[i].score += history->contScore(contSlices, piece, quietMoves[i].move.to(), 1) * movegenContWeight2Ply() / 100;
-            quietMoves[i].score += history->contScore(contSlices, piece, quietMoves[i].move.to(), 2) * movegenContWeight4Ply() / 100;
-            quietMoves[i].score += history->contScore(contSlices, piece, quietMoves[i].move.to(), 3) * movegenContWeight6Ply() / 100;
-        }
+        const Move move = quietMoves[i].move;
+        const int from = move.from();
+        const int to = move.to();
+        const BitBoardEnum piece = board->getPieceOnSquare(from);
+        const int fromAttacked = (threats >> from) & 1;
+        const int toAttacked = (threats >> to) & 1;
+
+        int score = quietMoves[i].score;
+        score += butterfly[from][to][fromAttacked][toAttacked];
+        score += pieceTo[piece][to][fromAttacked][toAttacked];
+        score += (*cont[0])[piece][to] * w0 / 100;
+        score += (*cont[1])[piece][to] * w1 / 100;
+        score += (*cont[2])[piece][to] * w2 / 100;
+        score += (*cont[3])[piece][to] * w3 / 100;
+        quietMoves[i].score = score;
         quietMoves[i].key = orderKey(quietMoves[i]);
     }
 
@@ -1004,8 +1025,10 @@ void MoveGenerator::generateQueenQuiet() {
 void MoveGenerator::generateKingNoisy() {
     BitBoard king = board->getBitboard(static_cast<BitBoardEnum>(K + board->getSideToMove()));
     int fromSq = board->popLsb(king);
-    BitBoard moves = board->getKingMask(fromSq) & ~kingDangerMask;
-    BitBoard captures = moves & board->getEnemyBoard();
+    BitBoard captures = board->getKingMask(fromSq) & board->getEnemyBoard();
+    if (captures) {
+        captures &= ~kingDanger();
+    }
 
     int toSq = 0;
     while (captures != 0) {
@@ -1023,9 +1046,10 @@ void MoveGenerator::generateKingQuiet() {
 
 
     int fromSq = board->popLsb(king);
-    BitBoard moves = board->getKingMask(fromSq) & ~kingDangerMask;
-
-    BitBoard silentMoves = moves & emptySquares;
+    BitBoard silentMoves = board->getKingMask(fromSq) & emptySquares;
+    if (silentMoves) {
+        silentMoves &= ~kingDanger();
+    }
 
     int toSq = 0;
     while (silentMoves) {
@@ -1158,7 +1182,7 @@ void MoveGenerator::generateKingMoves(Board &board, MoveList &moveList, BitBoard
     
 
     int fromSq = board.popLsb(king);
-    BitBoard moves = board.getKingMask(fromSq) & ~kingDangerMask;
+    BitBoard moves = board.getKingMask(fromSq) & ~kingDanger();
 
     BitBoard captures = moves & board.getEnemyBoard();
     BitBoard silentMoves = moves & emptySquares;

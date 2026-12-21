@@ -119,6 +119,16 @@ public:
         pieceTo[piece][move.to()][fromAttacked][toAttacked] = value;
     }
 
+    // Tables for scoring many quiet moves at once, see
+    // MoveGenerator::scoreQuietMoves().
+    using ButterflySide = int32_t[64][64][2][2];
+    using PieceToTable = int32_t[14][64][2][2];
+    [[nodiscard]] const ButterflySide& butterflyTable(int stm) const { return butterfly[stm]; }
+    [[nodiscard]] const PieceToTable& pieceToTable() const { return pieceTo; }
+
+    // Stands in for a missing continuation slice: every score in it is 0.
+    alignas(64) static inline const ContSlice zeroSlice = {};
+
     [[nodiscard]] inline int corrIndex(BitBoard key) const {
         return static_cast<int>(key & (CORRECTION_SIZE - 1));
     }

@@ -803,6 +803,94 @@ bool Board::checkBit(BitBoardEnum piece, int bitNr)
 
 
 
+// Clears the castling rights a king or rook move, or a capture on a rook's
+// home square, takes away.
+void Board::updateCastlingRights(BitBoardEnum piece, int fromSq, int toSq, bool capture) {
+    //TODO Castline status overly complex
+    //Update castling rights
+    if(piece == K){
+        if(castleWK){
+            hashKey ^= zobrist.castlingRightsKeys[0];
+            castleWK = false;
+        }
+        if(castleWQ){
+            hashKey ^= zobrist.castlingRightsKeys[1];
+            castleWQ = false;
+        }
+        
+        
+    }
+
+    if(piece == k){
+        if(castleBK){
+            hashKey ^= zobrist.castlingRightsKeys[2];
+            castleBK = false;
+        }
+        if(castleBQ){
+            hashKey ^= zobrist.castlingRightsKeys[3];
+            castleBQ = false;
+        }
+    }
+
+
+    if(piece == R){
+        if(fromSq == 0){
+            if(castleWQ){
+                hashKey ^= zobrist.castlingRightsKeys[1];
+                castleWQ = false;
+            }   
+            castleWQ = false;
+        } else if(fromSq == 7) {
+            if(castleWK){
+                hashKey ^= zobrist.castlingRightsKeys[0];
+                castleWK = false;
+            }
+        }
+    } else if( piece == r){
+        if(fromSq == 56){            
+            if(castleBQ){
+                hashKey ^= zobrist.castlingRightsKeys[3];
+                castleBQ = false;
+            }            
+        } else if( fromSq== 63){
+            if(castleBK){
+                hashKey ^= zobrist.castlingRightsKeys[2];
+                castleBK = false;
+            }
+        }
+    }
+
+
+
+    if(toSq == 0 && capture){
+        if(castleWQ){
+            hashKey ^= zobrist.castlingRightsKeys[1];
+            castleWQ = false;
+        }
+    }
+
+    if(toSq == 7 && capture){
+        if(castleWK){
+            hashKey ^= zobrist.castlingRightsKeys[0];
+            castleWK = false;
+        }
+    }
+
+    if(toSq == 56 && capture){
+        if(castleBQ){
+            hashKey ^= zobrist.castlingRightsKeys[3];
+            castleBQ = false;
+        }
+    }
+
+    if(toSq == 63 && capture){
+        if(castleBK){
+            hashKey ^= zobrist.castlingRightsKeys[2];
+            castleBK = false;
+        }
+    }
+}
+
 bool Board::makeMove(Move move) {
 
     assert(historyPly < MAXMOVEHISTORY);
@@ -843,6 +931,79 @@ bool Board::makeMove(Move move) {
     nnue.beginMove();
 
     MoveType moveType = move.getMoveType();
+
+    if (moveType == NORMAL) {
+        // The common case, the same updates as the general code below, in
+        // the same order where the order matters (the NNUE deltas).
+        const BitBoardEnum us = sideToMove;
+        const BitBoardEnum them = (us == White) ? Black : White;
+        const BitBoard fromBB = sqBB[fromSq];
+        const BitBoard toBB = sqBB[toSq];
+        const BitBoard fromTo = fromBB | toBB;
+        const bool capture = capturedPiece != All;
+        const bool isPawn = (piece == P + us);
+
+        halfMoveClock++;
+
+        nnue.recordPlainMove(piece, fromSq, toSq, capturedPiece);
+
+        if (capture) {
+            toggleHashKeys(capturedPiece, toSq);
+            bitBoardArray[them] ^= toBB;
+            bitBoardArray[capturedPiece] ^= toBB;
+            bitBoardArray[All] ^= fromBB;
+            hashKey ^= zobrist.pieceKeys[capturedPiece][toSq];
+            if (capturedPiece == P || capturedPiece == p) {
+                pawnHashKey ^= zobrist.pieceKeys[capturedPiece][toSq];
+            }
+            halfMoveClock = 0;
+            irreversiblePly = historyPly;
+        }
+        else {
+            bitBoardArray[All] ^= fromTo;
+        }
+
+        bitBoardArray[piece] ^= fromTo;
+        bitBoardArray[us] ^= fromTo;
+        mailBoxBoard[toSq] = piece;
+        mailBoxBoard[fromSq] = All;
+
+        const BitBoard moveKey = zobrist.pieceKeys[piece][fromSq] ^ zobrist.pieceKeys[piece][toSq];
+        hashKey ^= moveKey;
+        // toggleHashKeys() for the piece leaving fromSq and landing on toSq.
+        if (!isPawn) {
+            const BitBoardEnum type = BitBoardEnum(piece - us);
+            nonPawnKey[us == Black] ^= moveKey;
+            if (type == N || type == B || type == K) minorPieceKey ^= moveKey;
+            if (type == R || type == Q || type == K) majorPieceKey ^= moveKey;
+        }
+
+        if (enPassantSq != noSq) {
+            hashKey ^= zobrist.enPassantKeys[enPassantSq];
+        }
+        enPassantSq = noSq;
+
+        if (isPawn) {
+            pawnHashKey ^= moveKey;
+            halfMoveClock = 0;
+            irreversiblePly = historyPly;
+            if (std::abs(fromSq - toSq) == 16) {
+                enPassantSq = (us == White) ? toSq - 8 : toSq + 8;
+                hashKey ^= zobrist.enPassantKeys[enPassantSq];
+            }
+        }
+
+        if (castleWK | castleWQ | castleBK | castleBQ) {
+            updateCastlingRights(piece, fromSq, toSq, capture);
+        }
+
+        nnue.endMove();
+        changeSideToMove();
+        calculateCheckers();
+        pinsValid = false;
+        threatsValid = false;
+        return true;
+    }
     bool enpassant = (moveType == EN_PASSANT);
     bool capture = (capturedPiece != All) || enpassant;
     bool isPawn = (piece == p || piece == P);
@@ -961,89 +1122,7 @@ bool Board::makeMove(Move move) {
 
     }
 
-    //TODO Castline status overly complex
-    //Update castling rights
-    if(piece == K){
-        if(castleWK){
-            hashKey ^= zobrist.castlingRightsKeys[0];
-            castleWK = false;
-        }
-        if(castleWQ){
-            hashKey ^= zobrist.castlingRightsKeys[1];
-            castleWQ = false;
-        }
-        
-        
-    }
-
-    if(piece == k){
-        if(castleBK){
-            hashKey ^= zobrist.castlingRightsKeys[2];
-            castleBK = false;
-        }
-        if(castleBQ){
-            hashKey ^= zobrist.castlingRightsKeys[3];
-            castleBQ = false;
-        }
-    }
-
-
-    if(piece == R){
-        if(fromSq == 0){
-            if(castleWQ){
-                hashKey ^= zobrist.castlingRightsKeys[1];
-                castleWQ = false;
-            }   
-            castleWQ = false;
-        } else if(fromSq == 7) {
-            if(castleWK){
-                hashKey ^= zobrist.castlingRightsKeys[0];
-                castleWK = false;
-            }
-        }
-    } else if( piece == r){
-        if(fromSq == 56){            
-            if(castleBQ){
-                hashKey ^= zobrist.castlingRightsKeys[3];
-                castleBQ = false;
-            }            
-        } else if( fromSq== 63){
-            if(castleBK){
-                hashKey ^= zobrist.castlingRightsKeys[2];
-                castleBK = false;
-            }
-        }
-    }
-
-
-
-    if(toSq == 0 && capture){
-        if(castleWQ){
-            hashKey ^= zobrist.castlingRightsKeys[1];
-            castleWQ = false;
-        }
-    }
-
-    if(toSq == 7 && capture){
-        if(castleWK){
-            hashKey ^= zobrist.castlingRightsKeys[0];
-            castleWK = false;
-        }
-    }
-
-    if(toSq == 56 && capture){
-        if(castleBQ){
-            hashKey ^= zobrist.castlingRightsKeys[3];
-            castleBQ = false;
-        }
-    }
-
-    if(toSq == 63 && capture){
-        if(castleBK){
-            hashKey ^= zobrist.castlingRightsKeys[2];
-            castleBK = false;
-        }
-    } 
+    updateCastlingRights(piece, fromSq, toSq, capture);
 
     nnue.endMove();
 
@@ -1089,51 +1168,75 @@ void Board::revertLastMove()
     // hash keys are restored from history below, so the piece changes only
     // have to restore the board itself.
     nnue.undoMove();
-    
 
-    if (info->move.getMoveType() == CASTLING) {
-        if (sideToMove == White) {
-            if (info->move.to() == 2) {
-                takePieceOnly(3, White);
-                putPieceOnly(0, R, White);
-            }
-            else {
-                takePieceOnly(5, White);
-                putPieceOnly(7, R, White);
-            }
+    if (moveType == NORMAL) {
+        // The reverse of the fast path in makeMove().
+        const int fromSq = info->move.from();
+        const int toSq = info->move.to();
+        const BitBoard fromBB = sqBB[fromSq];
+        const BitBoard toBB = sqBB[toSq];
+        const BitBoard fromTo = fromBB | toBB;
+        bitBoardArray[movedPiece] ^= fromTo;
+        bitBoardArray[sideToMove] ^= fromTo;
+        mailBoxBoard[fromSq] = movedPiece;
+        if (capturedPiece != All) {
+            const BitBoardEnum them = (sideToMove == White) ? Black : White;
+            mailBoxBoard[toSq] = capturedPiece;
+            bitBoardArray[capturedPiece] ^= toBB;
+            bitBoardArray[them] ^= toBB;
+            bitBoardArray[All] ^= fromBB;
         }
         else {
-            if (info->move.to() == 58) {
-                takePieceOnly(59, Black);
-                putPieceOnly(56, r, Black);
-            }
-            else {
-                takePieceOnly(61, Black);
-                putPieceOnly(63, r, Black);
-            }
+            mailBoxBoard[toSq] = All;
+            bitBoardArray[All] ^= fromTo;
         }
-    }
-
-    if (info->move.getMoveType() == PROMOTION) {
-        takePieceOnly(info->move.to(), sideToMove);
-        putPieceOnly(info->move.from(), static_cast<BitBoardEnum>(P + sideToMove), sideToMove);
     }
     else {
-        takePieceOnly(info->move.to(), sideToMove);
-        putPieceOnly(info->move.from(), movedPiece, sideToMove);
-    }
 
-    if (info->move.getMoveType() == EN_PASSANT) {
-        int enpassantModifier = -8;
-        if (sideToMove == White) {
-            enpassantModifier = 8;
+        if (info->move.getMoveType() == CASTLING) {
+            if (sideToMove == White) {
+                if (info->move.to() == 2) {
+                    takePieceOnly(3, White);
+                    putPieceOnly(0, R, White);
+                }
+                else {
+                    takePieceOnly(5, White);
+                    putPieceOnly(7, R, White);
+                }
+            }
+            else {
+                if (info->move.to() == 58) {
+                    takePieceOnly(59, Black);
+                    putPieceOnly(56, r, Black);
+                }
+                else {
+                    takePieceOnly(61, Black);
+                    putPieceOnly(63, r, Black);
+                }
+            }
         }
-        putPieceOnly(info->move.to() - enpassantModifier, static_cast<BitBoardEnum>(P + getOtherSide()), getOtherSide());
 
-    }
+        if (info->move.getMoveType() == PROMOTION) {
+            takePieceOnly(info->move.to(), sideToMove);
+            putPieceOnly(info->move.from(), static_cast<BitBoardEnum>(P + sideToMove), sideToMove);
+        }
+        else {
+            takePieceOnly(info->move.to(), sideToMove);
+            putPieceOnly(info->move.from(), movedPiece, sideToMove);
+        }
 
-    if (capturedPiece != All) {     
-        putPieceOnly(info->move.to(), capturedPiece, getOtherSide());
+        if (info->move.getMoveType() == EN_PASSANT) {
+            int enpassantModifier = -8;
+            if (sideToMove == White) {
+                enpassantModifier = 8;
+            }
+            putPieceOnly(info->move.to() - enpassantModifier, static_cast<BitBoardEnum>(P + getOtherSide()), getOtherSide());
+
+        }
+
+        if (capturedPiece != All) {     
+            putPieceOnly(info->move.to(), capturedPiece, getOtherSide());
+        }
     }
 
     HashKeys* haskKeys = &keyHistory[historyPly];

@@ -87,6 +87,31 @@ public:
         else applyDirect(false, f[0], f[1]);
     }
 
+    // The deltas of a plain move, after an optional capture on its target
+    // square: the same lists addPiece() and removePiece() would record for
+    // remove(captured, to), add(piece, to), remove(piece, from), where
+    // nothing can cancel out. Only between beginMove() and endMove().
+    void recordPlainMove(BitBoardEnum piece, int from, int to, BitBoardEnum captured) {
+        if (!isInitialized) return;
+        assert(recording);
+        Delta& d = deltas[top];
+        const uint16_t* ft = featureTable.index[piece][to];
+        const uint16_t* ff = featureTable.index[piece][from];
+        d.add[0][0] = ft[0];
+        d.add[0][1] = ft[1];
+        d.nAdd = 1;
+        int n = 0;
+        if (captured != All) {
+            const uint16_t* fc = featureTable.index[captured][to];
+            d.sub[0][0] = fc[0];
+            d.sub[0][1] = fc[1];
+            n = 1;
+        }
+        d.sub[n][0] = ff[0];
+        d.sub[n][1] = ff[1];
+        d.nSub = static_cast<uint8_t>(n + 1);
+    }
+
     // A new accumulator on top of the stack, for the move about to be made.
     void beginMove() {
         ++top;
@@ -180,9 +205,9 @@ private:
     int top = 0;
     bool recording = false;
     
-    int16_t SCALE = 400;
-    int16_t QA = 255;
-    int16_t QB = 64;
+    static constexpr int16_t SCALE = 400;
+    static constexpr int16_t QA = 255;
+    static constexpr int16_t QB = 64;
 };
 
 #endif

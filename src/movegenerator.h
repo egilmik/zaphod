@@ -74,6 +74,14 @@ class MoveGenerator {
         BitBoard static pawnAttacks(Board& board, BitBoardEnum color);
         BitBoard static pawnAttacks(BitBoard pawns, BitBoardEnum color);
         void computeKingDanger();
+        // Squares the side to move's king cannot go to.
+        BitBoard kingDanger() {
+            if (!kingDangerValid) {
+                computeKingDanger();
+                kingDangerValid = true;
+            }
+            return kingDangerMask;
+        }
         int generateCastlingMoves(int kingSq, Move out[2]);
 
         bool isMoveLegal(Move move);
@@ -136,6 +144,7 @@ class MoveGenerator {
         int kingSquare = 0;
         BitBoard checkMask = 0;
         BitBoard kingDangerMask = 0;
+        bool kingDangerValid = false;
         bool onlyNoisy = false;
         bool ttMoveFound = false;
         bool skipQuiets = false;
