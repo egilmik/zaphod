@@ -818,6 +818,8 @@ bool Board::makeMove(Move move) {
     histMove->movedPiece = static_cast<uint8_t>(piece);
     histMove->capturedPiece = static_cast<uint8_t>(capturedPiece);
 
+    nnue.beginMove();
+
     MoveType moveType = move.getMoveType();
     bool enpassant = (moveType == EN_PASSANT);
     bool capture = (capturedPiece != All) || enpassant;
@@ -1019,6 +1021,8 @@ bool Board::makeMove(Move move) {
         }
     } 
 
+    nnue.endMove();
+
     changeSideToMove();
 
     calculateCheckersSnipersPins();
@@ -1050,6 +1054,11 @@ void Board::revertLastMove()
 
     BitBoardEnum movedPiece = static_cast<BitBoardEnum>(info->movedPiece);
     BitBoardEnum capturedPiece = static_cast<BitBoardEnum>(info->capturedPiece);
+
+    // The accumulator from before the move is still on the stack, so the
+    // piece changes below only have to restore the board itself.
+    nnue.undoMove();
+    nnue.setIgnoreUpdates(true);
     
 
     if (info->move.getMoveType() == CASTLING) {
@@ -1096,6 +1105,8 @@ void Board::revertLastMove()
     if (capturedPiece != All) {     
         addPiece(info->move.to(), capturedPiece, getOtherSide());
     }
+
+    nnue.setIgnoreUpdates(false);
 
     HashKeys* haskKeys = &keyHistory[historyPly];
 

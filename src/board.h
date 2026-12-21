@@ -239,6 +239,21 @@ class Board {
         uint64_t generateHashKey();
         uint64_t generatePawnHashKey();
         uint64_t getHashKey(){ return hashKey;};
+
+        // The hash key after move, close enough to prefetch the TT entry of
+        // the child position. Castling, en passant and castling rights are
+        // not accounted for.
+        uint64_t estimateKeyAfter(Move move) const {
+            const int from = move.from();
+            const int to = move.to();
+            const BitBoardEnum piece = mailBoxBoard[from];
+            const BitBoardEnum captured = mailBoxBoard[to];
+            uint64_t key = hashKey ^ zobrist.pieceKeys[piece][from] ^ zobrist.pieceKeys[piece][to]
+                ^ zobrist.sideToMoveKey[0] ^ zobrist.sideToMoveKey[1];
+            if (captured != All) key ^= zobrist.pieceKeys[captured][to];
+            if (enPassantSq != noSq) key ^= zobrist.enPassantKeys[enPassantSq];
+            return key;
+        }
         uint64_t getPawnHashKey() { return pawnHashKey; }
         uint64_t getNonPawnHashKeyWhite() { return nonPawnKey[0]; }
         uint64_t getNonPawnHashKeyBlack() { return nonPawnKey[1]; }

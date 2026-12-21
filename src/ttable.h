@@ -10,6 +10,20 @@
 #include <bit>
 #include <cstddef>
 #include <cstring>
+#include <thread>
+#include <cstdlib>
+#include <new>
+#include <type_traits>
+#if defined(__linux__)
+    #include <sys/mman.h>
+#endif
+#if defined(_WIN32)
+    #include <malloc.h>
+#endif
+#if !defined(__GNUC__) && !defined(__clang__)
+    #include <xmmintrin.h>
+#endif
+#include <algorithm>
 #include "move.h"
 
 #if defined _MSC_VER
@@ -51,14 +65,45 @@ public:
         if (size < 1024) size = 1024;
         nrOfBuckets = size;
         if (nrOfBuckets == 0) nrOfBuckets = 1024;   // safety in case sizeMB==0
-        table.reset(new Bucket[nrOfBuckets]);
+        table.reset(allocateBuckets(nrOfBuckets));
+        clear();
+    }
+
+    void prefetch(uint64_t key) const noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+        __builtin_prefetch(&table[index(key)]);
+#else
+        _mm_prefetch(reinterpret_cast<const char*>(&table[index(key)]), _MM_HINT_T0);
+#endif
     }
 
     TTable(const TTable&) = delete;
     TTable& operator=(const TTable&) = delete;
 
     void clear() noexcept {
-        std::memset(table.get(), 0, nrOfBuckets * sizeof(Bucket));
+        // Clearing a large table is bound by memory bandwidth, which one core
+        // cannot saturate. Split the work over the available hardware threads.
+        const size_t bytes = nrOfBuckets * sizeof(Bucket);
+        char* base = reinterpret_cast<char*>(table.get());
+        unsigned threadCount = std::max(1u, std::thread::hardware_concurrency());
+        constexpr size_t minBytesPerThread = size_t(16) << 20;
+        threadCount = static_cast<unsigned>(std::min<size_t>(threadCount, std::max<size_t>(1, bytes / minBytesPerThread)));
+
+        if (threadCount <= 1) {
+            std::memset(base, 0, bytes);
+        }
+        else {
+            const size_t chunk = (bytes / threadCount + 63) & ~size_t(63);
+            std::vector<std::thread> workers;
+            workers.reserve(threadCount - 1);
+            for (unsigned t = 1; t < threadCount; t++) {
+                const size_t begin = std::min(bytes, chunk * t);
+                const size_t end = std::min(bytes, begin + chunk);
+                workers.emplace_back([=] { std::memset(base + begin, 0, end - begin); });
+            }
+            std::memset(base, 0, std::min(bytes, chunk));
+            for (auto& w : workers) w.join();
+        }
         tableAge = 0;
     }
 
@@ -137,9 +182,43 @@ private:
         std::array < uint8_t, std::bit_ceil(sizeof(InternalEntry)* size) - sizeof(InternalEntry) * size> padding{};
 
     };
+    // Buckets are allocated raw and cleared with memset.
+    static_assert(std::is_trivially_copyable_v<Bucket>);
 
 
-    std::unique_ptr<Bucket[]> table;
+    // The table is probed at random, so with 4 KiB pages nearly every probe
+    // misses the TLB as well as the cache. Large pages, where the OS offers
+    // them, make that a lot cheaper.
+    static constexpr size_t LARGE_PAGE = size_t(2) << 20;
+
+    struct BucketDeleter {
+        void operator()(Bucket* p) const noexcept {
+#if defined(_WIN32)
+            _aligned_free(p);
+#else
+            std::free(p);
+#endif
+        }
+    };
+
+    static Bucket* allocateBuckets(uint64_t count) {
+        size_t bytes = count * sizeof(Bucket);
+        size_t rounded = (bytes + LARGE_PAGE - 1) & ~(LARGE_PAGE - 1);
+#if defined(_WIN32)
+        void* p = _aligned_malloc(rounded, LARGE_PAGE);
+#else
+        void* p = std::aligned_alloc(LARGE_PAGE, rounded);
+#endif
+        if (!p) throw std::bad_alloc();
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+        madvise(p, rounded, MADV_HUGEPAGE);
+#endif
+        // Every member of Bucket is zero in its default state, clear() takes
+        // care of that.
+        return static_cast<Bucket*>(p);
+    }
+
+    std::unique_ptr<Bucket[], BucketDeleter> table;
     uint64_t nrOfBuckets = 0;
     uint32_t tableAge = 0;
 };

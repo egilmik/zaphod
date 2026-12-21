@@ -420,6 +420,7 @@ int Search::negamax(Board& board, int depth, int alpha, int beta, int ply, bool 
         }
 	    BitBoardEnum movedPiece = board.getPieceOnSquare(move.from());
         BitBoardEnum capturedPiece = board.getPieceOnSquare(move.to());
+        tt.prefetch(board.estimateKeyAfter(move));
         board.makeMove(move);
 	    ss[ply].movedPiece = movedPiece;
 	    ss[ply].move = move;
@@ -743,6 +744,7 @@ int Search::qsearch(Board &board, int alpha, int beta,int depth, int ply, bool p
         
 	    BitBoardEnum movedPiece = board.getPieceOnSquare(move.from());
         BitBoardEnum capturedPiece = board.getPieceOnSquare(move.to());
+        tt.prefetch(board.estimateKeyAfter(move));
         board.makeMove(move);
 	    ss[ply].movedPiece = movedPiece;
 	    ss[ply].move = move;

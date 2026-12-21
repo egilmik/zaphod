@@ -78,11 +78,13 @@ static inline int64_t div_round_i64(int64_t num, int64_t den) {
 }
 
 int NNUEQ::forward(BitBoardEnum stm) {
-    const auto& stmAcc = (stm == White) ? accumulator[0] : accumulator[1];
-    const auto& nstmAcc = (stm == White) ? accumulator[1] : accumulator[0];
+    if (!stack[top].computed) {
+        refresh(top);
+    }
 
-    const int16_t* a = stmAcc.pre.data();
-    const int16_t* b = nstmAcc.pre.data();
+    const AccumulatorEntry& entry = stack[top];
+    const int16_t* a = (stm == White) ? entry.values[0] : entry.values[1];
+    const int16_t* b = (stm == White) ? entry.values[1] : entry.values[0];
     const int16_t* w0 = net->l1w.data();        // first H  = stm
     const int16_t* w1 = w0 + H;            // next  H  = ntm
 
@@ -97,84 +99,170 @@ int NNUEQ::forward(BitBoardEnum stm) {
     return (int)out;
 }
 
+// Brings stack[index] up to date by replaying the recorded deltas from the
+// closest accumulator below it that is already computed.
+void NNUEQ::refresh(int index) {
+    int base = index;
+    while (!stack[base].computed) {
+        --base;
+    }
+
+    const int16_t* weights = net->l0w.data();
+
+    for (int i = base + 1; i <= index; ++i) {
+        const Delta& d = deltas[i];
+        for (int side = 0; side < 2; ++side) {
+            const int16_t* __restrict src = stack[i - 1].values[side];
+            int16_t* __restrict dst = stack[i].values[side];
+
+            const int16_t* addRows[MAX_DELTAS];
+            const int16_t* subRows[MAX_DELTAS];
+            const int nAdd = d.nAdd;
+            const int nSub = d.nSub;
+            for (int k = 0; k < nAdd; ++k) addRows[k] = weights + d.add[k][side] * H;
+            for (int k = 0; k < nSub; ++k) subRows[k] = weights + d.sub[k][side] * H;
+
+#if defined(__AVX2__)
+            if (nAdd == 1 && nSub == 1) {
+                const int16_t* a0 = addRows[0];
+                const int16_t* s0 = subRows[0];
+                for (int j = 0; j < H; j += 16) {
+                    __m256i v = _mm256_load_si256((const __m256i*)(src + j));
+                    v = _mm256_adds_epi16(v, _mm256_loadu_si256((const __m256i*)(a0 + j)));
+                    v = _mm256_subs_epi16(v, _mm256_loadu_si256((const __m256i*)(s0 + j)));
+                    _mm256_store_si256((__m256i*)(dst + j), v);
+                }
+            }
+            else if (nAdd == 1 && nSub == 2) {
+                const int16_t* a0 = addRows[0];
+                const int16_t* s0 = subRows[0];
+                const int16_t* s1 = subRows[1];
+                for (int j = 0; j < H; j += 16) {
+                    __m256i v = _mm256_load_si256((const __m256i*)(src + j));
+                    v = _mm256_adds_epi16(v, _mm256_loadu_si256((const __m256i*)(a0 + j)));
+                    v = _mm256_subs_epi16(v, _mm256_loadu_si256((const __m256i*)(s0 + j)));
+                    v = _mm256_subs_epi16(v, _mm256_loadu_si256((const __m256i*)(s1 + j)));
+                    _mm256_store_si256((__m256i*)(dst + j), v);
+                }
+            }
+            else {
+                for (int j = 0; j < H; j += 16) {
+                    __m256i v = _mm256_load_si256((const __m256i*)(src + j));
+                    for (int k = 0; k < nAdd; ++k)
+                        v = _mm256_adds_epi16(v, _mm256_loadu_si256((const __m256i*)(addRows[k] + j)));
+                    for (int k = 0; k < nSub; ++k)
+                        v = _mm256_subs_epi16(v, _mm256_loadu_si256((const __m256i*)(subRows[k] + j)));
+                    _mm256_store_si256((__m256i*)(dst + j), v);
+                }
+            }
+#else
+            for (int j = 0; j < H; ++j) {
+                int v = src[j];
+                for (int k = 0; k < nAdd; ++k) v = std::clamp(v + addRows[k][j], -32768, 32767);
+                for (int k = 0; k < nSub; ++k) v = std::clamp(v - subRows[k][j], -32768, 32767);
+                dst[j] = (int16_t)v;
+            }
+#endif
+        }
+        stack[i].computed = true;
+    }
+}
+
+void NNUEQ::record(bool add, int featureWhite, int featureBlack) {
+    Delta& d = deltas[top];
+
+    // An add and a remove of the same feature cancel out, as when a piece
+    // is put on a square and taken off it again within one move (promotion).
+    if (add) {
+        for (int k = 0; k < d.nSub; ++k) {
+            if (d.sub[k][0] == featureWhite) {
+                d.sub[k][0] = d.sub[d.nSub - 1][0];
+                d.sub[k][1] = d.sub[d.nSub - 1][1];
+                --d.nSub;
+                return;
+            }
+        }
+        assert(d.nAdd < MAX_DELTAS);
+        d.add[d.nAdd][0] = (uint16_t)featureWhite;
+        d.add[d.nAdd][1] = (uint16_t)featureBlack;
+        ++d.nAdd;
+    }
+    else {
+        for (int k = 0; k < d.nAdd; ++k) {
+            if (d.add[k][0] == featureWhite) {
+                d.add[k][0] = d.add[d.nAdd - 1][0];
+                d.add[k][1] = d.add[d.nAdd - 1][1];
+                --d.nAdd;
+                return;
+            }
+        }
+        assert(d.nSub < MAX_DELTAS);
+        d.sub[d.nSub][0] = (uint16_t)featureWhite;
+        d.sub[d.nSub][1] = (uint16_t)featureBlack;
+        ++d.nSub;
+    }
+}
+
+void NNUEQ::applyDirect(bool add, int featureWhite, int featureBlack) {
+    if (!stack[top].computed) {
+        refresh(top);
+    }
+    const int16_t* weightW = net->l0w.data() + featureWhite * H;
+    const int16_t* weightB = net->l0w.data() + featureBlack * H;
+    int16_t* accW = stack[top].values[0];
+    int16_t* accB = stack[top].values[1];
+
+    for (int i = 0; i < H; ++i) {
+        int w = add ? std::clamp(accW[i] + weightW[i], -32768, 32767) : std::clamp(accW[i] - weightW[i], -32768, 32767);
+        int b = add ? std::clamp(accB[i] + weightB[i], -32768, 32767) : std::clamp(accB[i] - weightB[i], -32768, 32767);
+        accW[i] = (int16_t)w;
+        accB[i] = (int16_t)b;
+    }
+}
+
 void NNUEQ::removePiece(BitBoardEnum piece, int sq) {
-    if (!isInitialized) {
+    if (!isInitialized || ignoring) {
         return;
     }
     int plane = plane_index_from_piece(piece);
     int featureWhite = encodeFeature(plane, sq, White);
     int featureBlack = encodeFeature(plane, sq, Black);
-
-    const int16_t* weightW = net->l0w.data() + featureWhite * H;
-    const int16_t* weightB = net->l0w.data() + featureBlack * H;
-    int16_t* accW = accumulator[0].pre.data();
-    int16_t* accB = accumulator[1].pre.data();
-
-
-    #if defined(__AVX2__)
-    sub_row_i16_avx2(weightW, accW);
-    sub_row_i16_avx2(weightB, accB);
-
-    #else
-    for (int i = 0; i < H; ++i) { accW[i] -= weightW[i]; accB[i] -= weightB[i]; }
-    #endif
+    if (recording) {
+        record(false, featureWhite, featureBlack);
+    }
+    else {
+        applyDirect(false, featureWhite, featureBlack);
+    }
 }
 
 void NNUEQ::addPiece(BitBoardEnum piece, int sq) {
-    if (!isInitialized) {
+    if (!isInitialized || ignoring) {
         return;
     }
     int plane = plane_index_from_piece(piece);
     int featureWhite = encodeFeature(plane, sq, White);
     int featureBlack = encodeFeature(plane, sq, Black);
-    
-    const int16_t* weightW = net->l0w.data() + featureWhite * H;
-    const int16_t* weightB = net->l0w.data() + featureBlack * H;
-    int16_t* accW = accumulator[0].pre.data();
-    int16_t* accB = accumulator[1].pre.data();
-    
-
-    #if defined(__AVX2__)
-        
-
-        add_row_i16_avx2(weightW, accW);
-        add_row_i16_avx2(weightB, accB);
-
-    #else
-    for (int i = 0; i < H; ++i) { accW[i] += weightW[i]; accB[i] += weightB[i]; }
-    #endif
+    if (recording) {
+        record(true, featureWhite, featureBlack);
+    }
+    else {
+        applyDirect(true, featureWhite, featureBlack);
+    }
 }
 
 void NNUEQ::clear() {
+    top = 0;
+    recording = false;
+    ignoring = false;
+    stack[0].computed = true;
+
     if (!isInitialized) {
         return;
     }
 
     for (int h = 0; h < H; ++h) {
-        accumulator[0].pre[h] = net->l0b[h];
-        accumulator[1].pre[h] = net->l0b[h];
-    }
-}
-
-void NNUEQ::add_row_i16_avx2(const int16_t* __restrict w, int16_t* __restrict acc) {
-    for (int i = 0; i < H; i += 32) {
-        __m256i a0 = _mm256_loadu_si256((const __m256i*)(acc + i));
-        __m256i w0 = _mm256_loadu_si256((const __m256i*)(w + i));
-        __m256i a1 = _mm256_loadu_si256((const __m256i*)(acc + i + 16));
-        __m256i w1 = _mm256_loadu_si256((const __m256i*)(w + i + 16));
-        _mm256_storeu_si256((__m256i*)(acc + i), _mm256_adds_epi16(a0, w0)); // sat add
-        _mm256_storeu_si256((__m256i*)(acc + i + 16), _mm256_adds_epi16(a1, w1));
-    }
-}
-
-void NNUEQ::sub_row_i16_avx2(const int16_t* __restrict w,int16_t* __restrict acc) {
-    for (int i = 0; i < H; i += 32) {
-        __m256i a0 = _mm256_loadu_si256((const __m256i*)(acc + i));
-        __m256i w0 = _mm256_loadu_si256((const __m256i*)(w + i));
-        __m256i a1 = _mm256_loadu_si256((const __m256i*)(acc + i + 16));
-        __m256i w1 = _mm256_loadu_si256((const __m256i*)(w + i + 16));
-        _mm256_storeu_si256((__m256i*)(acc + i), _mm256_subs_epi16(a0, w0)); // sat sub
-        _mm256_storeu_si256((__m256i*)(acc + i + 16), _mm256_subs_epi16(a1, w1));
+        stack[0].values[0][h] = net->l0b[h];
+        stack[0].values[1][h] = net->l0b[h];
     }
 }
 
@@ -199,10 +287,6 @@ int NNUEQ::encodeFeature(int piece, int sq, BitBoardEnum color) {
 
 bool NNUEQ::loadEmbedded() {
 
-    accumulator.clear();
-    accumulator.push_back(Accumulator(H));
-    accumulator.push_back(Accumulator(H));
-
     size_t off = 0;
     auto take = [&](void* dst, size_t bytes) {
         std::memcpy(dst, embeddedNetwork + off, bytes);
@@ -214,8 +298,8 @@ bool NNUEQ::loadEmbedded() {
     take(net->l1w.data(), net->l1w.size() * sizeof(int16_t));
     take(&net->l1b, sizeof(int16_t));
 
-    clear();
     isInitialized = true;
+    clear();
     return true;
 
     
@@ -226,20 +310,14 @@ bool NNUEQ::load(const std::string& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return false;
     
-    accumulator.clear();
-
-    accumulator.push_back(Accumulator(H));
-    accumulator.push_back(Accumulator(H));
-
     
     f.read((char*)net->l0w.data(), net->l0w.size() * sizeof(int16_t));
     f.read((char*)net->l0b.data(), net->l0b.size() * sizeof(int16_t));    
     f.read((char*)net->l1w.data(), net->l1w.size() * sizeof(int16_t));
     f.read(reinterpret_cast<char*>(&net->l1b), sizeof(int16_t));
 
-
-    clear();
     isInitialized = true;
+    clear();
     return true;
 }
 
