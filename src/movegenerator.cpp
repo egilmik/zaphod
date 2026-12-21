@@ -384,6 +384,23 @@ void MoveGenerator::generatePawnNoisy() {
     BitBoardEnum sideToMove = board->getSideToMove();
     BitBoard enemyBoard = board->getEnemyBoard();
 
+    // Without a capture, a promotion or en passant there is nothing to
+    // generate, whatever the pins are: they only take moves away.
+    if (board->getEnPassantSq() == Board::noSq) {
+        BitBoard candidates = 0;
+        if (sideToMove == White) {
+            candidates = (((pawns & ~Board::FileHMask) << 7) | ((pawns & ~Board::FileAMask) << 9)) & enemyBoard;
+            candidates |= (pawns << 8) & ~allPieces & Board::Rank8Mask;
+        }
+        else {
+            candidates = (((pawns & ~Board::FileAMask) >> 7) | ((pawns & ~Board::FileHMask) >> 9)) & enemyBoard;
+            candidates |= (pawns >> 8) & ~allPieces & Board::Rank1Mask;
+        }
+        if (!(candidates & checkMask)) {
+            return;
+        }
+    }
+
     BitBoard pinnedPawns = pawns & board->getPins();
     pawns &= ~pinnedPawns;
 
@@ -836,7 +853,7 @@ void MoveGenerator::generatePawnMoves(Board& board, MoveList& moveList, int king
 void MoveGenerator::generateKnightNoisy() {
     BitBoardEnum movedPiece = static_cast<BitBoardEnum>(BitBoardEnum::N + board->getSideToMove());
     BitBoard enemyBoard = board->getEnemyBoard();
-    BitBoard knights = board->getBitboard(movedPiece) & ~board->getPins();
+    BitBoard knights = board->getBitboard(movedPiece);
 
     int fromSq = 0;
     while (knights)
@@ -847,6 +864,10 @@ void MoveGenerator::generateKnightNoisy() {
         moves &= checkMask;
 
         BitBoard captures = moves & enemyBoard;
+        // A pinned knight cannot move. Pins are only worked out when needed.
+        if (!captures || (board->getPins() & Board::sqBB[fromSq])) {
+            continue;
+        }
 
         int toSq = 0;
 
@@ -893,11 +914,12 @@ void MoveGenerator::generateBishopNoisy() {
     int fromSq = 0;
     while (bishops) {
         fromSq = Board::popLsb(bishops);
-        BitBoard moves = board->getBishopMagics(fromSq);
-
-        moves = makeLegalMoves(*board, moves, board->getPins(), checkMask, board->getSnipers(), fromSq, kingSquare);
-
-        BitBoard captures = moves & enemyBoard;        
+        // Pins only take moves away: look at them when there is a capture.
+        BitBoard captures = board->getBishopMagics(fromSq) & enemyBoard & checkMask;
+        if (!captures) {
+            continue;
+        }
+        captures = makeLegalMoves(*board, captures, board->getPins(), checkMask, board->getSnipers(), fromSq, kingSquare);
 
         int toSq = 0;
 
@@ -942,9 +964,12 @@ void MoveGenerator::generateRookNoisy() {
     int fromSq = 0;
     while (rooks) {
         fromSq = Board::popLsb(rooks);
-        BitBoard moves = board->getRookMagics(fromSq);
-        moves = makeLegalMoves(*board, moves, board->getPins(), checkMask, board->getSnipers(), fromSq, kingSquare);
-        BitBoard captures = moves & enemyBoard;
+        // Pins only take moves away: look at them when there is a capture.
+        BitBoard captures = board->getRookMagics(fromSq) & enemyBoard & checkMask;
+        if (!captures) {
+            continue;
+        }
+        captures = makeLegalMoves(*board, captures, board->getPins(), checkMask, board->getSnipers(), fromSq, kingSquare);
 
         int toSq = 0;
         while (captures != 0) {
@@ -985,9 +1010,12 @@ void MoveGenerator::generateQueenNoisy() {
     int fromSq = 0;
     while (queens) {
         fromSq = Board::popLsb(queens);
-        BitBoard moves = (board->getBishopMagics(fromSq) | board->getRookMagics(fromSq));
-        moves = makeLegalMoves(*board, moves, board->getPins(), checkMask, board->getSnipers(), fromSq, kingSquare);
-        BitBoard captures = moves & enemyBoard;
+        // Pins only take moves away: look at them when there is a capture.
+        BitBoard captures = (board->getBishopMagics(fromSq) | board->getRookMagics(fromSq)) & enemyBoard & checkMask;
+        if (!captures) {
+            continue;
+        }
+        captures = makeLegalMoves(*board, captures, board->getPins(), checkMask, board->getSnipers(), fromSq, kingSquare);
         
 
         int toSq = 0;

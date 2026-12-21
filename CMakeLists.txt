@@ -27,6 +27,7 @@ set(ZAPHOD_ARCH "x86-64-v3" CACHE STRING
 set(ZAPHOD_ARCH_MSVC "/arch:AVX2" CACHE STRING
     "Architecture flag used by MSVC style drivers (cl, clang-cl).")
 option(ZAPHOD_SANITIZE "Build with address + undefined behaviour sanitizers" OFF)
+option(ZAPHOD_LTO "Link time optimisation for the optimised build types, when the toolchain supports it" ON)
 
 set(ZAPHOD_NETWORK_NAME "768-512x2-1_1308206_fe8b690_10k_wdl_0.75.bin" CACHE STRING
     "File name of the NNUE network to embed")
@@ -79,6 +80,23 @@ if(ZAPHOD_SANITIZE)
 endif()
 
 find_package(Threads REQUIRED)
+
+# Link time optimisation lets the compiler inline across source files, the
+# search calls into the board, move generator and network on every node.
+# Targets pick these variables up when they are created, so this has to come
+# before them. Debug builds stay without it.
+if(ZAPHOD_LTO AND NOT ZAPHOD_SANITIZE)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT _zaphod_ipo_supported OUTPUT _zaphod_ipo_output LANGUAGES CXX)
+    if(_zaphod_ipo_supported)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO ON)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL ON)
+        message(STATUS "Zaphod: link time optimisation enabled for optimised builds")
+    else()
+        message(STATUS "Zaphod: link time optimisation not available with this toolchain")
+    endif()
+endif()
 
 # ---------------------------------------------------------------------------
 # Engine core - everything shared between the executables

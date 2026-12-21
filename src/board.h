@@ -305,22 +305,45 @@ class Board {
             const int to = move.to();
             const BitBoardEnum piece = mailBoxBoard[from];
             const BitBoardEnum captured = mailBoxBoard[to];
-            HashKeys keys{ estimateKeyAfter(move), pawnHashKey, { nonPawnKey[0], nonPawnKey[1] }, minorPieceKey, majorPieceKey };
-            auto toggle = [&keys](BitBoardEnum pc, uint64_t key) {
-                const bool black = pc > Black;
-                const BitBoardEnum type = black ? BitBoardEnum(pc - Black) : pc;
-                if (type == P) {
-                    keys.pawnHash ^= key;
-                    return;
-                }
-                keys.nonPawnKey[black] ^= key;
-                if (type == N || type == B || type == K) keys.minorPieceKey ^= key;
-                if (type == R || type == Q || type == K) keys.majorPieceKey ^= key;
-            };
-            toggle(piece, zobrist.pieceKeys[piece][from] ^ zobrist.pieceKeys[piece][to]);
-            if (captured != All) toggle(captured, zobrist.pieceKeys[captured][to]);
+            const uint64_t moved = zobrist.pieceKeys[piece][from] ^ zobrist.pieceKeys[piece][to];
+            // pieceKeys[All] exists and keyMasks[All] is all zero, so an empty
+            // target square changes nothing.
+            const uint64_t taken = zobrist.pieceKeys[captured][to];
+            const KeyMasks& mm = keyMasks[piece];
+            const KeyMasks& mc = keyMasks[captured];
+            HashKeys keys;
+            keys.hashKey = estimateKeyAfter(move);
+            keys.pawnHash = pawnHashKey ^ (moved & mm.pawn) ^ (taken & mc.pawn);
+            keys.nonPawnKey[0] = nonPawnKey[0] ^ (moved & mm.nonPawn[0]) ^ (taken & mc.nonPawn[0]);
+            keys.nonPawnKey[1] = nonPawnKey[1] ^ (moved & mm.nonPawn[1]) ^ (taken & mc.nonPawn[1]);
+            keys.minorPieceKey = minorPieceKey ^ (moved & mm.minor) ^ (taken & mc.minor);
+            keys.majorPieceKey = majorPieceKey ^ (moved & mm.major) ^ (taken & mc.major);
             return keys;
         }
+
+        // Which of the partial keys a piece is part of, as all-ones masks.
+        struct KeyMasks {
+            uint64_t pawn;
+            uint64_t nonPawn[2];
+            uint64_t minor;
+            uint64_t major;
+        };
+        static constexpr std::array<KeyMasks, 15> keyMasks = [] {
+            std::array<KeyMasks, 15> m{};
+            for (int pc = 0; pc < 15; pc++) {
+                if (pc == White || pc == Black || pc == All) continue;
+                const bool black = pc > Black;
+                const int type = black ? pc - Black : pc;
+                if (type == P) {
+                    m[pc].pawn = ~uint64_t(0);
+                    continue;
+                }
+                m[pc].nonPawn[black] = ~uint64_t(0);
+                if (type == N || type == B || type == K) m[pc].minor = ~uint64_t(0);
+                if (type == R || type == Q || type == K) m[pc].major = ~uint64_t(0);
+            }
+            return m;
+        }();
         uint64_t getPawnHashKey() { return pawnHashKey; }
         uint64_t getNonPawnHashKeyWhite() { return nonPawnKey[0]; }
         uint64_t getNonPawnHashKeyBlack() { return nonPawnKey[1]; }
